@@ -2,5 +2,4 @@
 /build
 
 # 调试输出
-debug/*.cpp
-debug/*.koopa
+debug/
