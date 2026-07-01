@@ -3,8 +3,13 @@
 #include <iostream>
 #include <memory>
 #include <string>
-#include "ast.cpp"
 #include <fstream>
+#include <sstream>
+
+#include "ast.hpp"
+#include "riscv.hpp"
+#include "koopa.h"
+
 
 using namespace std;
 
@@ -35,18 +40,52 @@ int main(int argc, const char *argv[]) {
   
   fclose(yyin);
 
-  ofstream fout(output);
-  assert(fout.is_open());
+  // 先把 AST 生成的 Koopa IR 保存到字符串中
+  stringstream koopa_ss;
 
-  // 把之后 cout 的输出暂时写入 fout
-  streambuf *old_buf = cout.rdbuf(fout.rdbuf());
+  // 临时把 cout 重定向到字符串流
+  streambuf *old_buf = cout.rdbuf(koopa_ss.rdbuf());
 
   ast->Tokoopa();
   cout << endl;
 
-  // 恢复 cout 原来的终端输出
+  // 立刻恢复 cout
   cout.rdbuf(old_buf);
+
+  // 得到完整的 Koopa IR 文本
+  string str = koopa_ss.str();
+
+  // 解析字符串 str，得到 Koopa IR 程序
+  koopa_program_t program;
+  koopa_error_code_t koopa_ret = koopa_parse_from_string(str.c_str(), &program);
+  assert(koopa_ret == KOOPA_EC_SUCCESS);
+
+  // 创建 raw program builder
+  koopa_raw_program_builder_t builder = koopa_new_raw_program_builder();
+
+  // 将 Koopa IR 程序转换为 raw program
+  koopa_raw_program_t raw = koopa_build_raw_program(builder, program);
+
+  // 解析完成后释放 program
+  koopa_delete_program(program);
+
+  // 打开最终输出文件：之后生成 RISC-V 汇编写到这里
+  ofstream fout(output);
+  assert(fout.is_open());
+
+  // 将 RISC-V 输出写入评测器指定文件
+  streambuf *old_buf2 = cout.rdbuf(fout.rdbuf());
+
+  Visit(raw);
+
+  // 恢复终端输出
+  cout.rdbuf(old_buf2);
+
+  // 处理完成后释放 builder
+  koopa_delete_raw_program_builder(builder);
 
   return 0;
 }
+
+
 
