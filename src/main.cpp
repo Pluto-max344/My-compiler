@@ -55,36 +55,46 @@ int main(int argc, const char *argv[]) {
   // 得到完整的 Koopa IR 文本
   string str = koopa_ss.str();
 
-  // 解析字符串 str，得到 Koopa IR 程序
-  koopa_program_t program;
-  koopa_error_code_t koopa_ret = koopa_parse_from_string(str.c_str(), &program);
-  assert(koopa_ret == KOOPA_EC_SUCCESS);
-
-  // 创建 raw program builder
-  koopa_raw_program_builder_t builder = koopa_new_raw_program_builder();
-
-  // 将 Koopa IR 程序转换为 raw program
-  koopa_raw_program_t raw = koopa_build_raw_program(builder, program);
-
-  // 解析完成后释放 program
-  koopa_delete_program(program);
-
-  // 打开最终输出文件：之后生成 RISC-V 汇编写到这里
+  // 打开最终输出文件：之后生成的写到这里
   ofstream fout(output);
   assert(fout.is_open());
 
-  // 将 RISC-V 输出写入评测器指定文件
-  streambuf *old_buf2 = cout.rdbuf(fout.rdbuf());
+  // -koopa：直接输出 Koopa IR
+  if (string(mode) == "-koopa") {
+    fout << str;
+    return 0;
+  }
+  
+  else if(string(mode) == "-riscv"){
+    // 解析字符串 str，得到 Koopa IR 程序
+    koopa_program_t program;
+    koopa_error_code_t koopa_ret = koopa_parse_from_string(str.c_str(), &program);
+    assert(koopa_ret == KOOPA_EC_SUCCESS);
 
-  Visit(raw);
+    // 创建 raw program builder
+    koopa_raw_program_builder_t builder = koopa_new_raw_program_builder();
 
-  // 恢复终端输出
-  cout.rdbuf(old_buf2);
+    // 将 Koopa IR 程序转换为 raw program
+    koopa_raw_program_t raw = koopa_build_raw_program(builder, program);
 
-  // 处理完成后释放 builder
-  koopa_delete_raw_program_builder(builder);
+    // 解析完成后释放 program
+    koopa_delete_program(program);
 
-  return 0;
+    // 将 RISC-V 输出写入评测器指定文件
+    streambuf *old_buf2 = cout.rdbuf(fout.rdbuf());
+
+    Visit(raw);
+
+    // 恢复终端输出
+    cout.rdbuf(old_buf2);
+
+    // 处理完成后释放 builder
+    koopa_delete_raw_program_builder(builder);
+
+    return 0;
+  }
+  assert(false);
+  return 1;
 }
 
 

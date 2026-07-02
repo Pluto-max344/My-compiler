@@ -4,6 +4,8 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <unordered_map>
+
 #include "riscv.hpp"
 
 using namespace std;
@@ -13,9 +15,51 @@ void Visit(const koopa_raw_slice_t &slice);
 void Visit(const koopa_raw_function_t &func);
 void Visit(const koopa_raw_basic_block_t &bb);
 void Visit(const koopa_raw_value_t &value);
+void Visit(const koopa_raw_value_t &value,const koopa_raw_binary_t &binary);
 
 void Visit(const koopa_raw_return_t &ret);
-void Visit(const koopa_raw_integer_t &integer);
+
+// Koopa value -> 保存该 value 结果的寄存器
+unordered_map<koopa_raw_value_t, string> value_reg;
+
+// t0 ~ t5 用来保存表达式中间结果
+// t6 专门用于装立即数
+int reg_id = 0;
+
+string NewReg() {
+  static const string regs[] = {
+      "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+      "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"
+  };
+
+  // 当前 lv3 一般表达式不会特别深；
+  // 如果以后表达式很深，需要用栈来保存中间结果
+  assert(reg_id < 15);
+
+  return regs[reg_id++];
+}
+
+// 取得一个 Koopa value 对应的 RISC-V 操作数
+string GetOperand(const koopa_raw_value_t &value) {
+  // 常量
+  if (value->kind.tag == KOOPA_RVT_INTEGER) {
+    int num = value->kind.data.integer.value;
+
+    // 0 可以直接使用零寄存器
+    if (num == 0) {
+      return "x0";
+    }
+    
+    string reg = NewReg();
+    // 非 0 常量装进普通寄存器
+    cout << "  li " << reg << ", "
+         << value->kind.data.integer.value << endl;
+    return reg;
+  }
+
+  // 之前计算出的表达式结果
+  return value_reg.at(value);
+}
 
 void Visit(const koopa_raw_program_t &program) {
   // 执行一些其他的必要操作
@@ -56,6 +100,9 @@ void Visit(const koopa_raw_function_t &func) {
   // Koopa 中函数名是 @main，RISC-V 中要写 main
   const char *func_name = func->name + 1;
 
+  reg_id = 0;
+  value_reg.clear();
+
   cout << "  .text\n";
   cout << "  .globl " << func_name << "\n";
   cout << func_name << ":\n";
@@ -73,35 +120,144 @@ void Visit(const koopa_raw_basic_block_t &bb) {
 
 // 访问指令
 void Visit(const koopa_raw_value_t &value) {
-  // 根据指令类型判断后续需要如何访问
   const auto &kind = value->kind;
+
   switch (kind.tag) {
     case KOOPA_RVT_RETURN:
-      // 访问 return 指令
       Visit(kind.data.ret);
       break;
-    case KOOPA_RVT_INTEGER:
-      // 访问 integer 指令
-      Visit(kind.data.integer);
+
+    case KOOPA_RVT_BINARY:
+      Visit(value, kind.data.binary);
       break;
+
     default:
-      // 其他类型暂时遇不到
       assert(false);
   }
 }
 
 // 访问 return 指令
 void Visit(const koopa_raw_return_t &ret) {
-  // ret.value 是 return 后面的值，例如 ret 42 中的 42
   if (ret.value != nullptr) {
-    Visit(ret.value);
+    // ret 42
+    if (ret.value->kind.tag == KOOPA_RVT_INTEGER) {
+      cout << "  li a0, "
+           << ret.value->kind.data.integer.value << endl;
+    }
+    // ret %0
+    else {
+      cout << "  mv a0, "
+           << value_reg.at(ret.value) << endl;
+    }
   }
 
-  cout << "  ret\n";
+  cout << "  ret" << endl;
 }
 
-// 访问整数常量
-void Visit(const koopa_raw_integer_t &integer) {
-  // 把立即数装入 a0，作为函数返回值
-  cout << "  li a0, " << integer.value << "\n";
+//访问表达式指令
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_binary_t &binary) {
+  string lhs = GetOperand(binary.lhs);
+  string rhs = GetOperand(binary.rhs);
+
+  // 优先直接覆盖 lhs；若 lhs 是整数常量，再尝试覆盖 rhs
+  string dst;
+
+  if (binary.lhs->kind.tag != KOOPA_RVT_INTEGER) {
+    dst = lhs;
+  } else if (binary.rhs->kind.tag != KOOPA_RVT_INTEGER) {
+    dst = rhs;
+  } else {
+    // 两边都是常量时，才额外申请一个结果寄存器
+    dst = NewReg();
+  }
+
+  switch (binary.op) {
+
+    case KOOPA_RBO_ADD:
+      cout << "  add " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      break;
+
+    // -x 在 Koopa 中会变成：sub 0, x
+    case KOOPA_RBO_SUB:
+      cout << "  sub " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      break;
+    
+    case KOOPA_RBO_MUL:
+      cout << "  mul " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      break;
+    
+    case KOOPA_RBO_DIV:
+      cout << "  div " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      break;
+    
+    case KOOPA_RBO_MOD:
+      cout << "  rem " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      break;
+
+    // !x 在 Koopa 中会变成：eq x, 0
+    case KOOPA_RBO_EQ:
+      // a == b：
+      // 先 xor，若相同则异或结果为 0
+      // 再 seqz，若为 0 则结果置为 1
+      cout << "  xor " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      cout << "  seqz " << dst << ", "
+           << dst << endl;
+      break;
+
+    case KOOPA_RBO_NOT_EQ:
+      // a == b：
+      // 先 xor，若相同则异或结果为 0
+      // 再 seqz，若为 0 则结果置为 1
+      cout << "  xor " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      cout << "  snez " << dst << ", "
+           << dst << endl;
+      break;
+
+    case KOOPA_RBO_LE:
+      cout << "  slt " << dst << ", "
+           << rhs << ", " << lhs << endl;
+      cout << "  xori " << dst << ", " 
+           << dst << ", 1" << endl;
+      break;
+
+    case KOOPA_RBO_GE:
+      cout << "  slt " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      cout << "  xori " << dst << ", " 
+           << dst << ", 1" << endl;
+      break;
+
+    case KOOPA_RBO_LT:
+      cout << "  slt " << dst << ", "
+           << lhs << ", " << rhs << endl;
+      break;
+
+    case KOOPA_RBO_GT:
+      cout << "  slt " << dst << ", "
+           << rhs << ", " << lhs << endl;
+      break;
+
+    case KOOPA_RBO_OR:
+      cout<< "  or " << dst << ", " 
+           << lhs << ", " << rhs << endl;
+      break;
+
+    case KOOPA_RBO_AND:
+      cout<< "  and " << dst << ", " << lhs << ", " << rhs << endl;
+      break;
+
+    default:
+      assert(false);
+  }
+
+  // 记录该 Koopa 中间值实际放在哪个寄存器中
+  value_reg[value] = dst;
 }

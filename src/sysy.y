@@ -10,7 +10,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
-#include "ast.cpp"
+#include "ast.hpp"
 
 // 声明 lexer 函数和错误处理函数
 int yylex();
@@ -41,9 +41,13 @@ using namespace std;
 %token INT RETURN
 %token <str_val> IDENT
 %token <int_val> INT_CONST
+%token LE GE EQ NE AND OR
 
 // 非终结符的类型定义
 %type <ast_val> FuncDef FuncType Block Stmt
+%type <ast_val> Exp PrimaryExp UnaryExp MulExp AddExp
+%type <ast_val> RelExp EqExp LAndExp LOrExp
+%type <str_val> UnaryOp
 %type <int_val> Number
 
 %%
@@ -99,19 +103,226 @@ Block
   ;
 
 Stmt
-  : RETURN Number ';' {
+  : RETURN Exp ';' {
     auto ast = new StmtAST();
-    ast->number = int($2);
+    ast->exp = unique_ptr<BaseAST>($2);
+    $$ = ast;
+  }
+  ;
+
+Exp
+  : LOrExp {
+    auto ast = new ExpAST();
+    ast->lorexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  ;
+
+PrimaryExp
+  : '(' Exp ')' {
+    auto ast = new PrimaryExpAST();
+    ast->kind = 0;  // ( Exp )
+    ast->exp = unique_ptr<BaseAST>($2);
+    $$ = ast;
+  }
+  | Number {
+    auto ast = new PrimaryExpAST();
+    ast->kind = 1;  // Number
+    ast->number = $1;
     $$ = ast;
   }
   ;
 
 Number
   : INT_CONST {
-    auto number = int($1);
-    $$ = number;
+    $$ = $1;
   }
   ;
+
+UnaryExp
+  : PrimaryExp {
+    auto ast = new UnaryExpAST();
+    ast->kind = 0;  // PrimaryExp
+    ast->primaryexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | UnaryOp UnaryExp {
+    auto ast = new UnaryExpAST();
+    ast->kind = 1;  // UnaryOp UnaryExp
+    ast->unaryop = *unique_ptr<string>($1);
+    ast->unaryexp = unique_ptr<BaseAST>($2);
+    $$ = ast;
+  }
+  ;
+
+UnaryOp
+  : '+' {
+    $$ = new string("+");
+  }
+  | '-' {
+    $$ = new string("-");
+  }
+  | '!' {
+    $$ = new string("!");
+  }
+  ;
+
+MulExp
+  : UnaryExp {
+    auto ast = new MulExpAST();
+    ast->kind = 0;  // UnaryExp
+    ast->unaryexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | MulExp '*' UnaryExp {
+    auto ast = new MulExpAST();
+    ast->kind = 1;
+    ast->mulexp = unique_ptr<BaseAST>($1);
+    ast->op = "*";
+    ast->unaryexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | MulExp '/' UnaryExp {
+    auto ast = new MulExpAST();
+    ast->kind = 1;
+    ast->mulexp = unique_ptr<BaseAST>($1);
+    ast->op = "/";
+    ast->unaryexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | MulExp '%' UnaryExp {
+    auto ast = new MulExpAST();
+    ast->kind = 1;
+    ast->mulexp = unique_ptr<BaseAST>($1);
+    ast->op = "%";
+    ast->unaryexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
+AddExp
+  : MulExp {
+    auto ast = new AddExpAST();
+    ast->kind = 0;  // MulExp
+    ast->mulexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | AddExp '+' MulExp {
+    auto ast = new AddExpAST();
+    ast->kind = 1;
+    ast->addexp = unique_ptr<BaseAST>($1);
+    ast->op = "+";
+    ast->mulexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | AddExp '-' MulExp {
+    auto ast = new AddExpAST();
+    ast->kind = 1;
+    ast->addexp = unique_ptr<BaseAST>($1);
+    ast->op = "-";
+    ast->mulexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
+RelExp
+  : AddExp {
+    auto ast = new RelExpAST();
+    ast->kind = 0;  // AddExp
+    ast->addexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | RelExp '<' AddExp {
+    auto ast = new RelExpAST();
+    ast->kind = 1;
+    ast->relexp = unique_ptr<BaseAST>($1);
+    ast->op = "<";
+    ast->addexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | RelExp '>' AddExp {
+    auto ast = new RelExpAST();
+    ast->kind = 1;
+    ast->relexp = unique_ptr<BaseAST>($1);
+    ast->op = ">";
+    ast->addexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | RelExp LE AddExp {
+    auto ast = new RelExpAST();
+    ast->kind = 1;
+    ast->relexp = unique_ptr<BaseAST>($1);
+    ast->op = "<=";
+    ast->addexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | RelExp GE AddExp {
+    auto ast = new RelExpAST();
+    ast->kind = 1;
+    ast->relexp = unique_ptr<BaseAST>($1);
+    ast->op = ">=";
+    ast->addexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
+EqExp
+  : RelExp {
+    auto ast = new EqExpAST();
+    ast->kind = 0;  // RelExp
+    ast->relexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | EqExp EQ RelExp {
+    auto ast = new EqExpAST();
+    ast->kind = 1;
+    ast->eqexp = unique_ptr<BaseAST>($1);
+    ast->op = "==";
+    ast->relexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | EqExp NE RelExp {
+    auto ast = new EqExpAST();
+    ast->kind = 1;
+    ast->eqexp = unique_ptr<BaseAST>($1);
+    ast->op = "!=";
+    ast->relexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
+LAndExp
+  : EqExp {
+    auto ast = new LAndExpAST();
+    ast->kind = 0;  // EqExp
+    ast->eqexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | LAndExp AND EqExp {
+    auto ast = new LAndExpAST();
+    ast->kind = 1;
+    ast->landexp = unique_ptr<BaseAST>($1);
+    ast->eqexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
+LOrExp
+  : LAndExp {
+    auto ast = new LOrExpAST();
+    ast->kind = 0;  // LAndExp
+    ast->landexp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | LOrExp OR LAndExp {
+    auto ast = new LOrExpAST();
+    ast->kind = 1;
+    ast->lorexp = unique_ptr<BaseAST>($1);
+    ast->landexp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
 
 %%
 
