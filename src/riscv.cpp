@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "riscv.hpp"
 
@@ -21,6 +22,8 @@ void Visit(const koopa_raw_return_t &ret);
 
 // Koopa value -> 保存该 value 结果的寄存器
 unordered_map<koopa_raw_value_t, string> value_reg;
+unordered_map<koopa_raw_value_t, int> use_count;
+vector<string> free_regs;
 
 int reg_id = 0;
 
@@ -30,8 +33,15 @@ string NewReg() {
       "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"
   };
 
+  if (!free_regs.empty()) {
+    string r = free_regs.back();
+    free_regs.pop_back();
+    return r;
+  }
+
   // 当前 lv3 一般表达式不会特别深；
   // 如果以后表达式很深，需要用栈来保存中间结果
+  assert(reg_id < 13);
 
   return regs[reg_id++];
 }
@@ -46,6 +56,21 @@ string GetOperand(const koopa_raw_value_t &value, const string &imm_reg) {
   }
 
   return value_reg.at(value);
+}
+
+void CountUses(const koopa_raw_value_t &value) {
+  const auto &kind = value->kind;
+
+  if (kind.tag == KOOPA_RVT_BINARY) {
+    auto &b = kind.data.binary;
+    if (b.lhs->kind.tag != KOOPA_RVT_INTEGER) use_count[b.lhs]++;
+    if (b.rhs->kind.tag != KOOPA_RVT_INTEGER) use_count[b.rhs]++;
+  } else if (kind.tag == KOOPA_RVT_RETURN) {
+    auto &r = kind.data.ret;
+    if (r.value && r.value->kind.tag != KOOPA_RVT_INTEGER) {
+      use_count[r.value]++;
+    }
+  }
 }
 
 void Visit(const koopa_raw_program_t &program) {
@@ -88,10 +113,20 @@ void Visit(const koopa_raw_function_t &func) {
 
   reg_id = 0;
   value_reg.clear();
+  use_count.clear();
+  free_regs.clear();
 
   cout << "  .text\n";
   cout << "  .globl " << func_name << "\n";
   cout << func_name << ":\n";
+
+  for (size_t i = 0; i < func->bbs.len; ++i) {
+    auto bb = reinterpret_cast<koopa_raw_basic_block_t>(func->bbs.buffer[i]);
+    for (size_t j = 0; j < bb->insts.len; ++j) {
+      auto value = reinterpret_cast<koopa_raw_value_t>(bb->insts.buffer[j]);
+      CountUses(value);
+    }
+  }
 
   Visit(func->bbs);
 }
@@ -132,11 +167,10 @@ void Visit(const koopa_raw_return_t &ret) {
     }
     // ret %0
     else {
-      cout << "  mv a0, "
-           << value_reg.at(ret.value) << endl;
+      cout << "  mv a0, " << value_reg.at(ret.value) << endl;
+      use_count[ret.value]--;
     }
   }
-
   cout << "  ret" << endl;
 }
 
@@ -146,17 +180,20 @@ void Visit(const koopa_raw_value_t &value,
   string lhs = GetOperand(binary.lhs, "t5");
   string rhs = GetOperand(binary.rhs, "t6");
 
-  // 优先直接覆盖 lhs；若 lhs 是整数常量，再尝试覆盖 rhs
   string dst;
 
-  if (binary.lhs->kind.tag != KOOPA_RVT_INTEGER) {
+  if (binary.lhs->kind.tag != KOOPA_RVT_INTEGER &&
+      use_count[binary.lhs] == 1) {
     dst = lhs;
-  } else if (binary.rhs->kind.tag != KOOPA_RVT_INTEGER) {
+  } else if (binary.rhs->kind.tag != KOOPA_RVT_INTEGER &&
+            use_count[binary.rhs] == 1) {
     dst = rhs;
   } else {
-    // 两边都是常量时，才额外申请一个结果寄存器
     dst = NewReg();
   }
+
+  if (binary.lhs->kind.tag != KOOPA_RVT_INTEGER) use_count[binary.lhs]--;
+  if (binary.rhs->kind.tag != KOOPA_RVT_INTEGER) use_count[binary.rhs]--;
 
   switch (binary.op) {
 
@@ -244,6 +281,21 @@ void Visit(const koopa_raw_value_t &value,
       assert(false);
   }
 
+  auto ReleaseIfDead = [&](const koopa_raw_value_t &v) {
+    if (v->kind.tag == KOOPA_RVT_INTEGER) return;
+
+    if (use_count[v] == 0) {
+      string r = value_reg.at(v);
+
+      // 如果这个寄存器被当前结果复用了，不能释放
+      if (r != dst) {
+        free_regs.push_back(r);
+      }
+    }
+  };
+
+  ReleaseIfDead(binary.lhs);
+  ReleaseIfDead(binary.rhs);
   // 记录该 Koopa 中间值实际放在哪个寄存器中
   value_reg[value] = dst;
 }
