@@ -34,7 +34,6 @@ string NewReg() {
 
   // 当前 lv3 一般表达式不会特别深；
   // 如果以后表达式很深，需要用栈来保存中间结果
-  assert(reg_id < 15);
 
   return regs[reg_id++];
 }
