@@ -22,13 +22,11 @@ void Visit(const koopa_raw_return_t &ret);
 // Koopa value -> 保存该 value 结果的寄存器
 unordered_map<koopa_raw_value_t, string> value_reg;
 
-// t0 ~ t5 用来保存表达式中间结果
-// t6 专门用于装立即数
 int reg_id = 0;
 
 string NewReg() {
   static const string regs[] = {
-      "t0", "t1", "t2", "t3", "t4", "t5", 
+      "t0", "t1", "t2", "t3", "t4", 
       "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"
   };
 
@@ -38,25 +36,15 @@ string NewReg() {
   return regs[reg_id++];
 }
 
-// 取得一个 Koopa value 对应的 RISC-V 操作数
-string GetOperand(const koopa_raw_value_t &value) {
-  // 常量
+string GetOperand(const koopa_raw_value_t &value, const string &imm_reg) {
   if (value->kind.tag == KOOPA_RVT_INTEGER) {
     int num = value->kind.data.integer.value;
+    if (num == 0) return "x0";
 
-    // 0 可以直接使用零寄存器
-    if (num == 0) {
-      return "x0";
-    }
-    
-    string reg = NewReg();
-    // 非 0 常量装进普通寄存器
-    cout << "  li t6, " 
-         << num << endl;
-    return "t6";
+    cout << "  li " << imm_reg << ", " << num << endl;
+    return imm_reg;
   }
 
-  // 之前计算出的表达式结果
   return value_reg.at(value);
 }
 
@@ -155,11 +143,20 @@ void Visit(const koopa_raw_return_t &ret) {
 //访问表达式指令
 void Visit(const koopa_raw_value_t &value,
            const koopa_raw_binary_t &binary) {
-  string lhs = GetOperand(binary.lhs);
-  string rhs = GetOperand(binary.rhs);
+  string lhs = GetOperand(binary.lhs, "t5");
+  string rhs = GetOperand(binary.rhs, "t6");
 
   // 优先直接覆盖 lhs；若 lhs 是整数常量，再尝试覆盖 rhs
-  string dst = NewReg();
+  string dst;
+
+  if (binary.lhs->kind.tag != KOOPA_RVT_INTEGER) {
+    dst = lhs;
+  } else if (binary.rhs->kind.tag != KOOPA_RVT_INTEGER) {
+    dst = rhs;
+  } else {
+    // 两边都是常量时，才额外申请一个结果寄存器
+    dst = NewReg();
+  }
 
   switch (binary.op) {
 
