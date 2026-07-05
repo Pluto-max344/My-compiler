@@ -28,7 +28,7 @@ int reg_id = 0;
 
 string NewReg() {
   static const string regs[] = {
-      "t0", "t1", "t2", "t3", "t4", "t5", "t6",
+      "t0", "t1", "t2", "t3", "t4", "t5", 
       "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"
   };
 
@@ -51,9 +51,9 @@ string GetOperand(const koopa_raw_value_t &value) {
     
     string reg = NewReg();
     // 非 0 常量装进普通寄存器
-    cout << "  li " << reg << ", "
-         << value->kind.data.integer.value << endl;
-    return reg;
+    cout << "  li t6, " 
+         << num << endl;
+    return "t6";
   }
 
   // 之前计算出的表达式结果
@@ -159,16 +159,7 @@ void Visit(const koopa_raw_value_t &value,
   string rhs = GetOperand(binary.rhs);
 
   // 优先直接覆盖 lhs；若 lhs 是整数常量，再尝试覆盖 rhs
-  string dst;
-
-  if (binary.lhs->kind.tag != KOOPA_RVT_INTEGER) {
-    dst = lhs;
-  } else if (binary.rhs->kind.tag != KOOPA_RVT_INTEGER) {
-    dst = rhs;
-  } else {
-    // 两边都是常量时，才额外申请一个结果寄存器
-    dst = NewReg();
-  }
+  string dst = NewReg();
 
   switch (binary.op) {
 
