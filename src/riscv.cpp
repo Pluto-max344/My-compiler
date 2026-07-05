@@ -88,8 +88,6 @@ void Visit(const koopa_raw_slice_t &slice) {
         Visit(reinterpret_cast<koopa_raw_value_t>(ptr));
         break;
       default:
-        cerr << "Unknown value tag = " << kind.tag << endl;
-        abort();
         assert(false);
     }
   }
