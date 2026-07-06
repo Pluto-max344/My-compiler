@@ -408,7 +408,11 @@ class MatchedStmtAST : public BaseAST {
       assert(!while_end_stack.empty());
 
       cout << "  jump " << while_end_stack.back() << endl;
-      block_terminated = true;
+      string unreachable = LabelName("unreachable");
+      cout << endl << unreachable << ":" << endl;
+
+      // 后续代码继续生成到不可达块
+      block_terminated = false;
       return "";
     }
     else if (kind == 7) {
@@ -416,7 +420,11 @@ class MatchedStmtAST : public BaseAST {
       assert(!while_entry_stack.empty());
 
       cout << "  jump " << while_entry_stack.back() << endl;
-      block_terminated = true;
+      string unreachable = LabelName("unreachable");
+      cout << endl << unreachable << ":" << endl;
+
+      // 后续代码继续生成到不可达块
+      block_terminated = false;
       return "";
     }
     else{
