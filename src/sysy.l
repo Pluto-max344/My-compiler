@@ -39,6 +39,8 @@ Hexadecimal   0[xX][0-9a-fA-F]+
 "int"           { return INT; }
 "return"        { return RETURN; }
 "const"         { return CONST; }
+"if"            { return IF; }
+"else"          { return ELSE; }
 
 "<="            { return LE; }
 ">="            { return GE; }

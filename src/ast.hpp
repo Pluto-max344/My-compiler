@@ -18,6 +18,11 @@ extern int temp_id;
 extern int var_id;
 extern vector<unordered_map<string, Symbol>> symbol_tables;
 extern bool block_terminated;
+extern int label_id;
+
+inline string LabelName(const string &prefix) {
+  return "%" + prefix + "_" + to_string(label_id++);
+}
 
 inline string KoopaName(const string &ident) {
   return "@" + ident + "_" + to_string(var_id++);
@@ -91,6 +96,7 @@ class FuncDefAST : public BaseAST {
   string Tokoopa() const override {
     temp_id = 0;
     var_id = 0;
+    label_id = 0;
     block_terminated = false;
     std::cout << "fun @" << ident << "(): ";
     func_type->Tokoopa();
@@ -263,9 +269,29 @@ class InitValAST : public BaseAST {
 
 class StmtAST : public BaseAST {
  public:
+  unique_ptr<BaseAST> matched_stmt;
+  unique_ptr<BaseAST> open_stmt;
+  int kind;
+
+  string Tokoopa() const override{
+    if(kind == 0){
+      matched_stmt->Tokoopa();
+      return "";
+    }
+    else{
+      open_stmt->Tokoopa();
+      return "";
+    }
+  }
+};
+
+class MatchedStmtAST : public BaseAST {
+ public:
   unique_ptr<BaseAST> exp;
   unique_ptr<BaseAST> lval;
   unique_ptr<BaseAST> block;
+  unique_ptr<BaseAST> then_stmt;
+  unique_ptr<BaseAST> else_stmt;
   int kind;
 
   string Tokoopa() const override {
@@ -286,12 +312,126 @@ class StmtAST : public BaseAST {
       block->Tokoopa();
       return "";
     }
+    else if(kind == 4){
+      string val = exp->Tokoopa();
+      string then_label = LabelName("then");
+      string else_label = LabelName("else");
+      string end_label = LabelName("end");
+
+      cout<< "  br " <<  val << ", "
+          << then_label << ", " << else_label << endl;
+
+      //then基本块
+      cout<< endl << then_label << ":" << endl;
+      block_terminated = false;
+      then_stmt->Tokoopa();
+      bool then_terminated = block_terminated;
+
+      if(!then_terminated){
+        cout<< "  jump " << end_label << endl;
+      }
+
+      //else基本块
+      cout<< endl << else_label << ":" <<endl;
+      block_terminated = false;
+      else_stmt->Tokoopa();
+      bool else_terminated = block_terminated;
+
+      if(!else_terminated){
+        cout<< "  jump " << end_label << endl;
+      }
+
+      // 两边都 ret：整个 if 已经结束，不创建空 end 块
+      if (then_terminated && else_terminated) {
+        block_terminated = true;
+        return "";
+      }
+
+      //end基本块
+      cout<< endl << end_label << ":" << endl;
+
+      // 两边都 ret，外层也应该知道整个 if 已经终结
+      block_terminated = false;
+      return "";
+    }
     else{
       string value = exp->Tokoopa();
       cout << "  ret " << value <<endl;   
       block_terminated = true;
       return "";
     }
+  }
+};
+
+class OpenStmtAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> exp;
+  unique_ptr<BaseAST> then_stmt;
+  unique_ptr<BaseAST> else_stmt;
+  int kind;
+
+  string Tokoopa() const override {
+    if (kind == 0) {
+      // if (Exp) Stmt
+      string val = exp->Tokoopa();
+      string then_label = LabelName("then");
+      string end_label = LabelName("end");
+
+      cout << "  br " << val << ", "
+          << then_label << ", " << end_label << endl;
+
+      cout << endl << then_label << ":" << endl;
+      block_terminated = false;
+      then_stmt->Tokoopa();
+      bool then_terminated = block_terminated;
+
+      if (!then_terminated) {
+        cout << "  jump " << end_label << endl;
+      }
+
+      cout << endl << end_label << ":" << endl;
+
+      // 条件为假时一定会来到 end，因此整个无 else if 不算终结
+      block_terminated = false;
+      return "";
+    }
+
+    // kind == 1:
+    // if (Exp) MatchedStmt else OpenStmt
+    string val = exp->Tokoopa();
+    string then_label = LabelName("then");
+    string else_label = LabelName("else");
+    string end_label = LabelName("end");
+
+    cout << "  br " << val << ", "
+        << then_label << ", " << else_label << endl;
+
+    cout << endl << then_label << ":" << endl;
+    block_terminated = false;
+    then_stmt->Tokoopa();
+    bool then_terminated = block_terminated;
+
+    if (!then_terminated) {
+      cout << "  jump " << end_label << endl;
+    }
+
+    cout << endl << else_label << ":" << endl;
+    block_terminated = false;
+    else_stmt->Tokoopa();
+    bool else_terminated = block_terminated;
+
+    if (!else_terminated) {
+      cout << "  jump " << end_label << endl;
+    }
+
+    if (then_terminated && else_terminated) {
+      block_terminated = true;
+      return "";
+    }
+
+    cout << endl << end_label << ":" << endl;
+    block_terminated = false;
+    return "";
   }
 };
 
@@ -592,25 +732,44 @@ class LAndExpAST : public BaseAST {
   string op;
   int kind;
 
-  string Tokoopa() const override{
-    if(kind==0){
+  string Tokoopa() const override {
+    if (kind == 0) {
       return eqexp->Tokoopa();
     }
-    else{
-      string lhs = landexp->Tokoopa();
-      string rhs = eqexp->Tokoopa();
 
-      string lhs_bool = "%" + to_string(temp_id++);
-      cout << "  " << lhs_bool << " = ne " << lhs << ", 0" << endl;
+    string lhs = landexp->Tokoopa();
 
-      string rhs_bool = "%" + to_string(temp_id++);
-      cout << "  " << rhs_bool << " = ne " << rhs << ", 0" << endl;
+    string rhs_label = LabelName("land_rhs");
+    string false_label = LabelName("land_false");
+    string end_label = LabelName("land_end");
 
-      string result = "%" + to_string(temp_id++);
-      cout << "  " << result << " = and " << lhs_bool << ", " << rhs_bool << endl;
+    string result_addr = "%land_" + to_string(temp_id++);
+    cout << "  " << result_addr << " = alloc i32" << endl;
 
-      return result;
-    }
+    cout << "  br " << lhs << ", "
+        << rhs_label << ", " << false_label << endl;
+
+    cout << endl << false_label << ":" << endl;
+    cout << "  store 0, " << result_addr << endl;
+    cout << "  jump " << end_label << endl;
+
+    cout << endl << rhs_label << ":" << endl;
+    string rhs = eqexp->Tokoopa();
+
+    string rhs_bool = "%" + to_string(temp_id++);
+    cout << "  " << rhs_bool << " = ne "
+        << rhs << ", 0" << endl;
+    cout << "  store " << rhs_bool
+        << ", " << result_addr << endl;
+    cout << "  jump " << end_label << endl;
+
+    cout << endl << end_label << ":" << endl;
+
+    string result = "%" + to_string(temp_id++);
+    cout << "  " << result
+        << " = load " << result_addr << endl;
+
+    return result;
   }
 
   int Calc() const override {
@@ -619,8 +778,10 @@ class LAndExpAST : public BaseAST {
     }
     else{
       int lhs = landexp->Calc();
-      int rhs = eqexp->Calc();
-      return lhs&&rhs;
+      if (lhs == 0) {
+        return 0;
+      }
+      return eqexp->Calc() != 0;
     }
   }
 };
@@ -632,25 +793,44 @@ class LOrExpAST : public BaseAST {
   string op;
   int kind;
 
-  string Tokoopa() const override{
-    if(kind==0){
+  string Tokoopa() const override {
+    if (kind == 0) {
       return landexp->Tokoopa();
     }
-    else{
-      string lhs = lorexp->Tokoopa();
-      string rhs = landexp->Tokoopa();
 
-      string lhs_bool = "%" + to_string(temp_id++);
-      cout << "  " << lhs_bool << " = ne " << lhs << ", 0" << endl;
+    string lhs = lorexp->Tokoopa();
 
-      string rhs_bool = "%" + to_string(temp_id++);
-      cout << "  " << rhs_bool << " = ne " << rhs << ", 0" << endl;
+    string true_label = LabelName("lor_true");
+    string rhs_label = LabelName("lor_rhs");
+    string end_label = LabelName("lor_end");
 
-      string result = "%" + to_string(temp_id++);
-      cout << "  " << result << " = or " << lhs_bool << ", " << rhs_bool << endl;
+    string result_addr = "%lor_" + to_string(temp_id++);
+    cout << "  " << result_addr << " = alloc i32" << endl;
 
-      return result;
-    }
+    cout << "  br " << lhs << ", "
+        << true_label << ", " << rhs_label << endl;
+
+    cout << endl << true_label << ":" << endl;
+    cout << "  store 1, " << result_addr << endl;
+    cout << "  jump " << end_label << endl;
+
+    cout << endl << rhs_label << ":" << endl;
+    string rhs = landexp->Tokoopa();
+
+    string rhs_bool = "%" + to_string(temp_id++);
+    cout << "  " << rhs_bool << " = ne "
+        << rhs << ", 0" << endl;
+    cout << "  store " << rhs_bool
+        << ", " << result_addr << endl;
+    cout << "  jump " << end_label << endl;
+
+    cout << endl << end_label << ":" << endl;
+
+    string result = "%" + to_string(temp_id++);
+    cout << "  " << result
+        << " = load " << result_addr << endl;
+
+    return result;
   }
 
   int Calc() const override{
@@ -659,8 +839,10 @@ class LOrExpAST : public BaseAST {
     }
     else{
       int lhs = lorexp->Calc();
-      int rhs = landexp->Calc();
-      return lhs||rhs;
+      if (lhs != 0) {
+        return 1;
+      }
+      return landexp->Calc() != 0;
     }
   }
 };

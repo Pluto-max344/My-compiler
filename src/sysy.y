@@ -43,13 +43,13 @@ using namespace std;
 
 // lexer 返回的所有 token 种类的声明
 // 注意 IDENT 和 INT_CONST 会返回 token 的值, 分别对应 str_val 和 int_val
-%token INT RETURN CONST
+%token INT RETURN CONST IF ELSE
 %token <str_val> IDENT
 %token <int_val> INT_CONST
 %token LE GE EQ NE AND OR
 
 // 非终结符的类型定义
-%type <ast_val> FuncDef FuncType Block BlockItem Stmt
+%type <ast_val> FuncDef FuncType Block BlockItem Stmt MatchedStmt OpenStmt
 %type <ast_val> Exp PrimaryExp UnaryExp MulExp AddExp
 %type <ast_val> RelExp EqExp LAndExp LOrExp
 %type <ast_val> Decl ConstDecl ConstDef ConstInitVal ConstExp LVal
@@ -156,34 +156,75 @@ BlockItem
   ;
 
 Stmt
-  : LVal '=' Exp ';' {
+  : MatchedStmt { 
     auto ast = new StmtAST();
+    ast->kind = 0;
+    ast->matched_stmt = unique_ptr<BaseAST>($1);
+    $$ = ast; 
+  }
+  | OpenStmt { 
+    auto ast = new StmtAST();
+    ast->kind = 1;
+    ast->open_stmt = unique_ptr<BaseAST>($1);
+    $$ = ast; 
+  }
+  ;
+
+MatchedStmt
+  : LVal '=' Exp ';' {
+    auto ast = new MatchedStmtAST();
     ast->kind = 0;
     ast->lval = unique_ptr<BaseAST>($1);
     ast->exp = unique_ptr<BaseAST>($3);
     $$ = ast;
   }
   | ';' {
-    auto ast = new StmtAST();
+    auto ast = new MatchedStmtAST();
     ast->kind = 1;
     $$ = ast;
   }
   | Exp ';' {
-    auto ast = new StmtAST();
+    auto ast = new MatchedStmtAST();
     ast->kind = 2;
     ast->exp = unique_ptr<BaseAST>($1);
     $$ = ast;
   }
   | Block {
-    auto ast = new StmtAST();
+    auto ast = new MatchedStmtAST();
     ast->kind = 3;
     ast->block = unique_ptr<BaseAST>($1);
     $$ = ast;
   }
-  | RETURN Exp ';' {
-    auto ast = new StmtAST();
+  | IF '(' Exp ')' MatchedStmt ELSE MatchedStmt{
+    auto ast = new MatchedStmtAST();
     ast->kind = 4;
+    ast->exp = unique_ptr<BaseAST>($3);
+    ast->then_stmt = unique_ptr<BaseAST>($5);
+    ast->else_stmt = unique_ptr<BaseAST>($7);
+    $$ = ast;
+  }
+  | RETURN Exp ';' {
+    auto ast = new MatchedStmtAST();
+    ast->kind = 5;
     ast->exp = unique_ptr<BaseAST>($2);
+    $$ = ast;
+  }
+  ;
+
+OpenStmt 
+  : IF '(' Exp ')' Stmt {
+    auto ast = new OpenStmtAST();
+    ast->kind = 0;
+    ast->exp = unique_ptr<BaseAST>($3);
+    ast->then_stmt = unique_ptr<BaseAST>($5);
+    $$ = ast;
+  }
+  | IF '(' Exp ')' MatchedStmt ELSE OpenStmt {
+    auto ast = new OpenStmtAST();
+    ast->kind = 1;
+    ast->exp = unique_ptr<BaseAST>($3);
+    ast->then_stmt = unique_ptr<BaseAST>($5);
+    ast->else_stmt = unique_ptr<BaseAST>($7);
     $$ = ast;
   }
   ;

@@ -19,6 +19,8 @@ void Visit(const koopa_raw_value_t &value);
 void Visit(const koopa_raw_value_t &value,const koopa_raw_binary_t &binary);
 
 void Visit(const koopa_raw_return_t &ret);
+void Visit(const koopa_raw_branch_t &branch);
+void Visit(const koopa_raw_jump_t &jump);
 
 // Koopa value -> 保存该 value 结果的栈地址
 unordered_map<koopa_raw_value_t, int> value_offset;
@@ -70,6 +72,14 @@ void StoreToStack(const string &reg, int offset) {
     cout << "  add t6, sp, t6" << endl;
     cout << "  sw " << reg << ", 0(t6)" << endl;
   }
+}
+
+string GetLabelName(const char *name) {
+  string label(name);
+  if (!label.empty() && label[0] == '%') {
+    label.erase(0, 1);
+  }
+  return label;
 }
 
 void Visit(const koopa_raw_program_t &program) {
@@ -136,10 +146,18 @@ void Visit(const koopa_raw_function_t &func) {
 
 // 访问基本块
 void Visit(const koopa_raw_basic_block_t &bb) {
-  // 执行一些其他的必要操作
-  // ...
-  // 访问所有指令
-  Visit(bb->insts);
+  string label = GetLabelName(bb->name);
+
+  if (label != "entry") {
+    cout << label << ":" << endl;
+  }
+
+  for (size_t i = 0; i < bb->insts.len; ++i) {
+    auto inst = reinterpret_cast<koopa_raw_value_t>(
+        bb->insts.buffer[i]
+    );
+    Visit(inst);
+  }
 }
 
 // 访问指令
@@ -176,6 +194,14 @@ void Visit(const koopa_raw_value_t &value) {
       break;
     }
 
+    case KOOPA_RVT_BRANCH: 
+      Visit(kind.data.branch);
+      break;
+
+    case KOOPA_RVT_JUMP:
+      Visit(kind.data.jump);
+      break;
+
     default:
       assert(false);
   }
@@ -192,6 +218,23 @@ void Visit(const koopa_raw_return_t &ret) {
   }
 
   cout << "  ret" << endl;
+}
+
+//访问br指令
+void Visit(const koopa_raw_branch_t &branch) {
+  LoadValue(branch.cond, "t0");
+
+  string true_label = GetLabelName(branch.true_bb->name);
+  string false_label = GetLabelName(branch.false_bb->name);
+
+  cout << "  bnez t0, " << true_label << endl;
+  cout << "  j " << false_label << endl;
+}
+
+//访问jump指令
+void Visit(const koopa_raw_jump_t &jump) {
+  string target_label = GetLabelName(jump.target->name);
+  cout << "  j " << target_label << endl;
 }
 
 //访问表达式指令
