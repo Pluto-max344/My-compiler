@@ -19,6 +19,8 @@ extern int var_id;
 extern vector<unordered_map<string, Symbol>> symbol_tables;
 extern bool block_terminated;
 extern int label_id;
+extern vector<string> while_entry_stack;
+extern vector<string> while_end_stack;
 
 inline string LabelName(const string &prefix) {
   return "%" + prefix + "_" + to_string(label_id++);
@@ -77,6 +79,46 @@ class BaseAST {
   }
 };
 
+inline void VisitWhile(const BaseAST *cond_ast,
+                      const BaseAST *body_ast) {
+  string entry_label = LabelName("while_entry");
+  string body_label = LabelName("while_body");
+  string end_label = LabelName("end");
+
+  // 当前基本块先跳到条件判断块
+  cout << "  jump " << entry_label << endl;
+
+  // 条件判断块
+  cout << endl << entry_label << ":" << endl;
+  string cond = cond_ast->Tokoopa();
+
+  cout << "  br " << cond << ", "
+       << body_label << ", " << end_label << endl;
+
+  while_entry_stack.push_back(entry_label);
+  while_end_stack.push_back(end_label);
+
+  // 循环体
+  cout << endl << body_label << ":" << endl;
+
+  block_terminated = false;
+  body_ast->Tokoopa();
+
+  while_entry_stack.pop_back();
+  while_end_stack.pop_back();
+
+  // 循环体没有 return，回到条件判断
+  if (!block_terminated) {
+    cout << "  jump " << entry_label << endl;
+  }
+
+  // 条件为假时来到这里
+  cout << endl << end_label << ":" << endl;
+
+  // while 条件可能一开始就是假，因此 while 本身不保证终结函数
+  block_terminated = false;
+}
+
 class CompUnitAST : public BaseAST {
  public:
   std::unique_ptr<BaseAST> func_def;
@@ -98,6 +140,9 @@ class FuncDefAST : public BaseAST {
     var_id = 0;
     label_id = 0;
     block_terminated = false;
+    symbol_tables.clear();
+    while_entry_stack.clear();
+    while_end_stack.clear();
     std::cout << "fun @" << ident << "(): ";
     func_type->Tokoopa();
     std::cout << " {" << endl;
@@ -292,6 +337,8 @@ class MatchedStmtAST : public BaseAST {
   unique_ptr<BaseAST> block;
   unique_ptr<BaseAST> then_stmt;
   unique_ptr<BaseAST> else_stmt;
+  unique_ptr<BaseAST> matched_stmt;
+
   int kind;
 
   string Tokoopa() const override {
@@ -349,9 +396,27 @@ class MatchedStmtAST : public BaseAST {
 
       //end基本块
       cout<< endl << end_label << ":" << endl;
-
-      // 两边都 ret，外层也应该知道整个 if 已经终结
       block_terminated = false;
+      return "";
+    }
+    else if(kind == 5){
+      VisitWhile(exp.get(),matched_stmt.get());
+      return "";
+    }
+    else if (kind == 6) {
+      // break;
+      assert(!while_end_stack.empty());
+
+      cout << "  jump " << while_end_stack.back() << endl;
+      block_terminated = true;
+      return "";
+    }
+    else if (kind == 7) {
+      // continue;
+      assert(!while_entry_stack.empty());
+
+      cout << "  jump " << while_entry_stack.back() << endl;
+      block_terminated = true;
       return "";
     }
     else{
@@ -368,6 +433,7 @@ class OpenStmtAST : public BaseAST {
   unique_ptr<BaseAST> exp;
   unique_ptr<BaseAST> then_stmt;
   unique_ptr<BaseAST> else_stmt;
+  unique_ptr<BaseAST> open_stmt;
   int kind;
 
   string Tokoopa() const override {
@@ -396,42 +462,47 @@ class OpenStmtAST : public BaseAST {
       return "";
     }
 
-    // kind == 1:
-    // if (Exp) MatchedStmt else OpenStmt
-    string val = exp->Tokoopa();
-    string then_label = LabelName("then");
-    string else_label = LabelName("else");
-    string end_label = LabelName("end");
+    else if(kind == 1){
+      // if (Exp) MatchedStmt else OpenStmt
+      string val = exp->Tokoopa();
+      string then_label = LabelName("then");
+      string else_label = LabelName("else");
+      string end_label = LabelName("end");
 
-    cout << "  br " << val << ", "
-        << then_label << ", " << else_label << endl;
+      cout << "  br " << val << ", "
+          << then_label << ", " << else_label << endl;
 
-    cout << endl << then_label << ":" << endl;
-    block_terminated = false;
-    then_stmt->Tokoopa();
-    bool then_terminated = block_terminated;
+      cout << endl << then_label << ":" << endl;
+      block_terminated = false;
+      then_stmt->Tokoopa();
+      bool then_terminated = block_terminated;
 
-    if (!then_terminated) {
-      cout << "  jump " << end_label << endl;
-    }
+      if (!then_terminated) {
+        cout << "  jump " << end_label << endl;
+      }
 
-    cout << endl << else_label << ":" << endl;
-    block_terminated = false;
-    else_stmt->Tokoopa();
-    bool else_terminated = block_terminated;
+      cout << endl << else_label << ":" << endl;
+      block_terminated = false;
+      else_stmt->Tokoopa();
+      bool else_terminated = block_terminated;
 
-    if (!else_terminated) {
-      cout << "  jump " << end_label << endl;
-    }
+      if (!else_terminated) {
+        cout << "  jump " << end_label << endl;
+      }
 
-    if (then_terminated && else_terminated) {
-      block_terminated = true;
+      if (then_terminated && else_terminated) {
+        block_terminated = true;
+        return "";
+      }
+
+      cout << endl << end_label << ":" << endl;
+      block_terminated = false;
       return "";
     }
-
-    cout << endl << end_label << ":" << endl;
-    block_terminated = false;
-    return "";
+    else{
+      VisitWhile(exp.get(),open_stmt.get());
+      return "";
+    }
   }
 };
 

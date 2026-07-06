@@ -43,7 +43,7 @@ using namespace std;
 
 // lexer 返回的所有 token 种类的声明
 // 注意 IDENT 和 INT_CONST 会返回 token 的值, 分别对应 str_val 和 int_val
-%token INT RETURN CONST IF ELSE
+%token INT RETURN CONST IF ELSE WHILE BREAK CONTINUE
 %token <str_val> IDENT
 %token <int_val> INT_CONST
 %token LE GE EQ NE AND OR
@@ -195,7 +195,7 @@ MatchedStmt
     ast->block = unique_ptr<BaseAST>($1);
     $$ = ast;
   }
-  | IF '(' Exp ')' MatchedStmt ELSE MatchedStmt{
+  | IF '(' Exp ')' MatchedStmt ELSE MatchedStmt {
     auto ast = new MatchedStmtAST();
     ast->kind = 4;
     ast->exp = unique_ptr<BaseAST>($3);
@@ -203,9 +203,26 @@ MatchedStmt
     ast->else_stmt = unique_ptr<BaseAST>($7);
     $$ = ast;
   }
-  | RETURN Exp ';' {
+  | WHILE '(' Exp ')' MatchedStmt {
     auto ast = new MatchedStmtAST();
     ast->kind = 5;
+    ast->exp = unique_ptr<BaseAST>($3);
+    ast->matched_stmt = unique_ptr<BaseAST>($5);
+    $$ = ast;
+  }
+  | BREAK ';' {
+    auto ast = new MatchedStmtAST();
+    ast->kind = 6;
+    $$ = ast;
+  }
+  | CONTINUE ';' {
+    auto ast = new MatchedStmtAST();
+    ast->kind = 7;
+    $$ = ast;
+  }
+  | RETURN Exp ';' {
+    auto ast = new MatchedStmtAST();
+    ast->kind = 8;
     ast->exp = unique_ptr<BaseAST>($2);
     $$ = ast;
   }
@@ -225,6 +242,13 @@ OpenStmt
     ast->exp = unique_ptr<BaseAST>($3);
     ast->then_stmt = unique_ptr<BaseAST>($5);
     ast->else_stmt = unique_ptr<BaseAST>($7);
+    $$ = ast;
+  }
+  | WHILE '(' Exp ')' OpenStmt {
+    auto ast = new OpenStmtAST();
+    ast->kind = 2;
+    ast->exp = unique_ptr<BaseAST>($3);
+    ast->open_stmt = unique_ptr<BaseAST>($5);
     $$ = ast;
   }
   ;
