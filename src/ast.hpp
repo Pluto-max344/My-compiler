@@ -15,8 +15,45 @@ struct Symbol {
   string koopa_name;      // 变量对应的 alloc 地址，比如 @x 或 %x
 };
 extern int temp_id;
-extern std::unordered_map<std::string, Symbol> symbol_table;
+extern int var_id;
+extern vector<unordered_map<string, Symbol>> symbol_tables;
 extern bool block_terminated;
+
+inline string KoopaName(const string &ident) {
+  return "@" + ident + "_" + to_string(var_id++);
+}
+
+inline void EnterScope() {
+  symbol_tables.emplace_back();
+}
+
+inline void ExitScope() {
+  assert(!symbol_tables.empty());
+  symbol_tables.pop_back();
+}
+
+inline Symbol &FindSymbol(const string &ident) {
+  for (auto it = symbol_tables.rbegin();
+       it != symbol_tables.rend();
+       ++it) {
+    auto found = it->find(ident);
+    if (found != it->end()) {
+      return found->second;
+    }
+  }
+
+  assert(false);
+  return symbol_tables[0].begin()->second;
+}
+
+inline void InsertSymbol(const string &ident, const Symbol &symbol) {
+  assert(!symbol_tables.empty());
+
+  auto &current_scope = symbol_tables.back();
+  assert(!current_scope.count(ident));
+
+  current_scope[ident] = symbol;
+}
 
 // 所有 AST 的基类
 class BaseAST {
@@ -52,11 +89,13 @@ class FuncDefAST : public BaseAST {
   std::unique_ptr<BaseAST> block;
 
   string Tokoopa() const override {
-    temp_id=0;
+    temp_id = 0;
+    var_id = 0;
     block_terminated = false;
     std::cout << "fun @" << ident << "(): ";
     func_type->Tokoopa();
     std::cout << " {" << endl;
+    cout << "%entry:" << endl;
     block->Tokoopa();
     std::cout << endl;
     std::cout << "}";
@@ -81,13 +120,14 @@ class BlockAST : public BaseAST{
   unique_ptr<vector<unique_ptr<BaseAST>>> block_items;
 
   string Tokoopa() const override {
-    std::cout << "%entry:" << endl;
+    EnterScope();
     for (const auto &item : *block_items) {
       if (block_terminated) {
         break;
       }
       item->Tokoopa();
     }
+    ExitScope();
     return "";
   }
 };
@@ -146,9 +186,8 @@ class ConstDefAST : public BaseAST {
   unique_ptr<BaseAST> const_init_val;
 
   string Tokoopa() const override {
-    assert(!symbol_table.count(ident));  // 防止重复定义
     int value = const_init_val->Calc();
-    symbol_table[ident] = Symbol{true,value,""};
+    InsertSymbol(ident, Symbol{true,value,""});
     return "";
   }
 };
@@ -200,12 +239,10 @@ class VarDefAST : public BaseAST {
   string ident;
 
   string Tokoopa() const override{
-    assert(!symbol_table.count(ident));  // 防止重复定义
-
-    string addr = "@" + ident;
+    string addr = KoopaName(ident);
     cout<< "  " << addr << " = alloc i32" << endl;
 
-    symbol_table[ident] = Symbol{false,0,addr};
+    InsertSymbol(ident,Symbol{false,0,addr});
 
     if(init_val){
       string value = init_val->Tokoopa();
@@ -228,6 +265,7 @@ class StmtAST : public BaseAST {
  public:
   unique_ptr<BaseAST> exp;
   unique_ptr<BaseAST> lval;
+  unique_ptr<BaseAST> block;
   int kind;
 
   string Tokoopa() const override {
@@ -237,9 +275,20 @@ class StmtAST : public BaseAST {
       cout<< "  store " << value << ", " << addr << endl;
       return "";
     }
+    else if(kind == 1){
+      return "";
+    }
+    else if(kind == 2){
+      exp->Tokoopa();
+      return "";
+    }
+    else if(kind == 3){
+      block->Tokoopa();
+      return "";
+    }
     else{
       string value = exp->Tokoopa();
-      cout << "  ret " << value;   
+      cout << "  ret " << value <<endl;   
       block_terminated = true;
       return "";
     }
@@ -621,31 +670,27 @@ class LValAST : public BaseAST {
   string ident;
   
   string Tokoopa() const override {
-    auto it = symbol_table.find(ident);
-    assert(it != symbol_table.end());
-    const auto &sym = it->second;
+    const Symbol &sym = FindSymbol(ident);
 
-    if (sym.is_const)
-        return to_string(sym.const_value);
+    if (sym.is_const) {
+      return to_string(sym.const_value);
+    }
 
     string result = "%" + to_string(temp_id++);
     cout << "  " << result
         << " = load " << sym.koopa_name << endl;
-
     return result;
   }
 
   int Calc() const override {
-    auto it = symbol_table.find(ident);
-    assert(it != symbol_table.end());
-    assert(it->second.is_const);
-    return it->second.const_value;
+    const Symbol &sym = FindSymbol(ident);
+    assert(sym.is_const);
+    return sym.const_value;
   }
 
   string Addr() const override {
-    auto it = symbol_table.find(ident);
-    assert(it != symbol_table.end());
-    assert(!it->second.is_const);
-    return it->second.koopa_name;
+    const Symbol &sym = FindSymbol(ident);
+    assert(!sym.is_const);
+    return sym.koopa_name;
   }
-  };
+};

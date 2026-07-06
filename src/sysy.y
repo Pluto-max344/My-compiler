@@ -163,9 +163,26 @@ Stmt
     ast->exp = unique_ptr<BaseAST>($3);
     $$ = ast;
   }
-  | RETURN Exp ';' {
+  | ';' {
     auto ast = new StmtAST();
     ast->kind = 1;
+    $$ = ast;
+  }
+  | Exp ';' {
+    auto ast = new StmtAST();
+    ast->kind = 2;
+    ast->exp = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | Block {
+    auto ast = new StmtAST();
+    ast->kind = 3;
+    ast->block = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | RETURN Exp ';' {
+    auto ast = new StmtAST();
+    ast->kind = 4;
     ast->exp = unique_ptr<BaseAST>($2);
     $$ = ast;
   }

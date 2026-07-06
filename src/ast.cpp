@@ -1,5 +1,6 @@
 #include "ast.hpp"
 
 int temp_id = 0;
-unordered_map<string,Symbol> symbol_table;
+int var_id = 0;
+vector<unordered_map<string,Symbol>> symbol_tables;
 bool block_terminated = false;
