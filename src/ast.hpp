@@ -16,7 +16,7 @@ struct Symbol {
 };
 extern int temp_id;
 extern std::unordered_map<std::string, Symbol> symbol_table;
-extern bool block_terminated = false;
+extern bool block_terminated;
 
 // 所有 AST 的基类
 class BaseAST {
