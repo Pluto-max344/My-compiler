@@ -1,6 +1,7 @@
 %code requires {
   #include <memory>
   #include <string>
+  #include <vector>
 
   class BaseAST;
 }
@@ -10,6 +11,7 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <vector>
 #include "ast.hpp"
 
 // 声明 lexer 函数和错误处理函数
@@ -34,20 +36,30 @@ using namespace std;
   std::string *str_val;
   int int_val;
   BaseAST *ast_val;
+  std::vector<BaseAST *> *block_items;
+  std::vector<BaseAST *> *const_defs;
+  std::vector<BaseAST *> *var_defs;
 }
 
 // lexer 返回的所有 token 种类的声明
 // 注意 IDENT 和 INT_CONST 会返回 token 的值, 分别对应 str_val 和 int_val
-%token INT RETURN
+%token INT RETURN CONST
 %token <str_val> IDENT
 %token <int_val> INT_CONST
 %token LE GE EQ NE AND OR
 
 // 非终结符的类型定义
-%type <ast_val> FuncDef FuncType Block Stmt
+%type <ast_val> FuncDef FuncType Block BlockItem Stmt
 %type <ast_val> Exp PrimaryExp UnaryExp MulExp AddExp
 %type <ast_val> RelExp EqExp LAndExp LOrExp
-%type <str_val> UnaryOp
+%type <ast_val> Decl ConstDecl ConstDef ConstInitVal ConstExp LVal
+%type <ast_val> VarDecl VarDef InitVal
+
+%type <block_items> BlockItemList
+%type <const_defs> ConstDefList
+%type <var_defs> VarDefList
+
+%type <str_val> UnaryOp BType
 %type <int_val> Number
 
 %%
@@ -95,16 +107,65 @@ FuncType
   ;
 
 Block
-  : '{' Stmt '}' {
+  : '{' '}' {
+      auto ast = new BlockAST();
+      ast->block_items =
+          std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+      $$ = ast;
+    }
+  | '{' BlockItemList '}' {
     auto ast = new BlockAST();
-    ast->stmt = unique_ptr<BaseAST>($2);
+
+    ast->block_items =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+
+    for (auto item : *$2) {
+      ast->block_items->emplace_back(item);
+    }
+
+    delete $2;
+    $$ = ast;
+  }
+  ;
+
+BlockItemList
+  : BlockItem {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+    }
+  | BlockItemList BlockItem {
+    $1->push_back($2);
+    $$ = $1;
+  }
+  ;
+
+BlockItem
+  : Decl {
+    auto ast = new BlockItemAST();
+    ast->kind = 0;
+    ast->decl = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | Stmt {
+    auto ast = new BlockItemAST();
+    ast->kind = 1;
+    ast->stmt = unique_ptr<BaseAST>($1);
     $$ = ast;
   }
   ;
 
 Stmt
-  : RETURN Exp ';' {
+  : LVal '=' Exp ';' {
     auto ast = new StmtAST();
+    ast->kind = 0;
+    ast->lval = unique_ptr<BaseAST>($1);
+    ast->exp = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | RETURN Exp ';' {
+    auto ast = new StmtAST();
+    ast->kind = 1;
     ast->exp = unique_ptr<BaseAST>($2);
     $$ = ast;
   }
@@ -125,9 +186,15 @@ PrimaryExp
     ast->exp = unique_ptr<BaseAST>($2);
     $$ = ast;
   }
+  | LVal {
+    auto ast = new PrimaryExpAST();
+    ast->kind = 1;  // LVal
+    ast->lval = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
   | Number {
     auto ast = new PrimaryExpAST();
-    ast->kind = 1;  // Number
+    ast->kind = 2;  // Number
     ast->number = $1;
     $$ = ast;
   }
@@ -323,6 +390,127 @@ LOrExp
   }
   ;
 
+Decl
+  : ConstDecl {
+    auto ast = new DeclAST();
+    ast->kind = 0;
+    ast->const_decl = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  | VarDecl {
+    auto ast = new DeclAST();
+    ast->kind = 1;
+    ast->var_decl = unique_ptr<BaseAST>($1);
+    $$ = ast;
+  }
+  ;
+
+ConstDecl
+  : CONST BType ConstDefList ';' {
+    auto ast = new ConstDeclAST();
+    ast->btype = *unique_ptr<string>($2);
+    ast->const_defs =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto def : *$3) {
+      ast->const_defs->emplace_back(def);
+    }
+    delete $3;
+    $$ = ast;
+  }
+  ;
+
+ConstDefList
+  : ConstDef {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+  }
+  | ConstDefList ',' ConstDef {
+    $1->push_back($3);
+    $$ = $1;
+  }
+  ;
+
+ConstDef
+  : IDENT '=' ConstInitVal {
+    auto ast = new ConstDefAST();
+    ast->ident = *unique_ptr<string>($1);
+    ast->const_init_val = std::unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;  
+
+ConstInitVal
+  : ConstExp {
+    $$ = $1;
+  }
+  ;
+
+ConstExp
+  : Exp {
+    $$ = $1;
+  }
+  ;
+
+VarDecl
+  : BType VarDefList ';' {
+    auto ast = new VarDeclAST();
+    ast->btype = *unique_ptr<string>($1);
+    ast->var_defs =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto def : *$2) {
+      ast->var_defs->emplace_back(def);
+    }
+    delete $2;
+    $$ = ast;
+  }
+  ;
+
+VarDefList
+  : VarDef {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+  }
+  | VarDefList ',' VarDef {
+    $1->push_back($3);
+    $$ = $1;
+  }
+  ;
+
+VarDef 
+  : IDENT {
+    auto ast = new VarDefAST();
+    ast->ident = *unique_ptr<string>($1);
+    $$ = ast;
+  }
+  | IDENT '=' InitVal {
+    auto ast = new VarDefAST();
+    ast->ident = *unique_ptr<string>($1);
+    ast->init_val = unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  ;
+
+InitVal
+  : Exp {
+    $$ = $1;
+  }
+  ;
+
+BType
+  : INT {
+    $$ = new std::string("int");
+  }
+  ;
+
+LVal
+  : IDENT {
+    auto ast = new LValAST();
+    ast->ident = *unique_ptr<string>($1);
+    $$ = ast;
+  }
+  ;
 
 %%
 

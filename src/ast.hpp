@@ -4,17 +4,34 @@
 #include <iostream>
 #include <memory>
 #include <string>
+#include <vector>
+#include <unordered_map>
 
 using namespace std;
 
+struct Symbol {
+  bool is_const;          // true 表示常量，false 表示变量
+  int const_value;        // 常量值
+  string koopa_name;      // 变量对应的 alloc 地址，比如 @x 或 %x
+};
 extern int temp_id;
+extern std::unordered_map<std::string, Symbol> symbol_table;
 
 // 所有 AST 的基类
 class BaseAST {
  public:
   virtual ~BaseAST() = default;
 
-  virtual string Tokoopa() const = 0;
+  virtual std::string Tokoopa() const = 0;
+
+  virtual int Calc() const {
+      assert(false);
+  }
+
+  virtual string Addr() const {
+    assert(false);
+    return "";
+  }
 };
 
 class CompUnitAST : public BaseAST {
@@ -57,25 +74,169 @@ class FuncTypeAST : public BaseAST {
   }
 }; 
 
-class BlockAST : public BaseAST {
+class BlockAST : public BaseAST{
  public:
-  std::unique_ptr<BaseAST> stmt;
+  unique_ptr<vector<unique_ptr<BaseAST>>> block_items;
 
   string Tokoopa() const override {
     std::cout << "%entry:" << endl;
-    stmt->Tokoopa();
+    for (const auto &item : *block_items) {
+      item->Tokoopa();
+    }
     return "";
+  }
+};
+
+class BlockItemAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> stmt;
+  unique_ptr<BaseAST> decl;
+  int kind;
+
+  string Tokoopa() const override {
+    if(kind==0){
+      decl->Tokoopa();
+      return "";
+    }
+    else{
+      stmt->Tokoopa();
+      return "";
+    }
+  }
+};
+
+class DeclAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> const_decl;
+  unique_ptr<BaseAST> var_decl;
+  int kind;
+
+  string Tokoopa() const override {
+    if(kind==0){
+      const_decl->Tokoopa();
+    }
+    else{
+      var_decl->Tokoopa();
+    }
+    return "";
+  }
+};
+
+class ConstDeclAST : public BaseAST {
+ public:
+  string btype;
+  unique_ptr<vector<unique_ptr<BaseAST>>> const_defs;
+
+  string Tokoopa() const override {
+    for (const auto &def : *const_defs) {
+      def->Tokoopa();
+    }
+    return "";
+  }
+};
+
+class ConstDefAST : public BaseAST {
+ public:
+  string ident;
+  unique_ptr<BaseAST> const_init_val;
+
+  string Tokoopa() const override {
+    assert(!symbol_table.count(ident));  // 防止重复定义
+    int value = const_init_val->Calc();
+    symbol_table[ident] = Symbol{true,value,""};
+    return "";
+  }
+};
+
+class ConstInitValAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> const_exp;
+
+  string Tokoopa() const override {
+    assert(false);
+    return "";
+  }
+
+  int Calc() const override {
+    return const_exp->Calc();
+  }
+};
+
+class ConstExpAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> exp;
+
+  string Tokoopa() const override {
+    assert(false);
+    return "";
+  }
+
+  int Calc() const override {
+    return exp->Calc();
+  }
+};
+
+class VarDeclAST : public BaseAST {
+ public:
+  string btype;
+  unique_ptr<vector<unique_ptr<BaseAST>>> var_defs;
+
+  string Tokoopa() const override {
+    for(const auto &def : *var_defs){
+      def->Tokoopa();
+    }
+    return "";
+  }
+};
+  
+class VarDefAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> init_val;
+  string ident;
+
+  string Tokoopa() const override{
+    assert(!symbol_table.count(ident));  // 防止重复定义
+
+    string addr = "@" + ident;
+    cout<< "  " << addr << " = alloc i32" << endl;
+
+    symbol_table[ident] = Symbol{false,0,addr};
+
+    if(init_val){
+      string value = init_val->Tokoopa();
+      cout<< "  store " << value << ", " << addr << endl;
+    }
+    return "";
+  }
+};
+
+class InitValAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> exp;
+
+  string Tokoopa() const override {
+    return exp->Tokoopa();
   }
 };
 
 class StmtAST : public BaseAST {
  public:
   unique_ptr<BaseAST> exp;
+  unique_ptr<BaseAST> lval;
+  int kind;
 
   string Tokoopa() const override {
-    string value = exp->Tokoopa();
-    cout << "  ret " << value;   
-    return "";
+    if(kind == 0){
+      string value = exp->Tokoopa();
+      string addr = lval->Addr();
+      cout<< "  store " << value << ", " << addr << endl;
+      return "";
+    }
+    else{
+      string value = exp->Tokoopa();
+      cout << "  ret " << value;   
+      return "";
+    }
   }
 };
 
@@ -83,9 +244,13 @@ class ExpAST : public BaseAST {
  public:
   std::unique_ptr<BaseAST> lorexp;
 
- string Tokoopa() const override {
+  string Tokoopa() const override {
     return lorexp->Tokoopa();
- }
+  }
+  
+  int Calc() const override {
+    return lorexp->Calc();
+  }
 };
 
 class PrimaryExpAST : public BaseAST {
@@ -93,15 +258,35 @@ class PrimaryExpAST : public BaseAST {
   int kind;
   int number;
   unique_ptr<BaseAST> exp;
+  unique_ptr<BaseAST> lval;
 
- string Tokoopa() const override {
+  string Tokoopa() const override {
     if(kind==0){
-        return exp->Tokoopa();
+      return exp->Tokoopa();
+    }
+    else if(kind==1){
+      return lval->Tokoopa();
     }
     else{
-        return to_string(number);
+      return to_string(number);
     }
- }
+    assert(false);
+    return "";
+  }
+
+  int Calc() const override {
+    if(kind==0){
+      return exp->Calc();
+    }
+    else if(kind==1){
+      return lval->Calc();
+    }
+    else{
+      return number;
+    }
+    assert(false);
+    return 0;
+  }
 };
 
 class UnaryExpAST : public BaseAST {
@@ -111,7 +296,7 @@ class UnaryExpAST : public BaseAST {
   string unaryop;
   unique_ptr<BaseAST> unaryexp;
 
- string Tokoopa() const override{
+  string Tokoopa() const override{
     if(kind==0){
         return primaryexp->Tokoopa();
     }
@@ -132,7 +317,21 @@ class UnaryExpAST : public BaseAST {
         assert(false);
         return "";
     }
- }
+  }
+
+  int Calc() const override {
+    if(kind==0){
+        return primaryexp->Calc();
+    }
+    int operand = unaryexp->Calc();
+    if(unaryop=="+")
+        return operand;
+    if(unaryop=="-")
+        return -operand;
+    if(unaryop=="!")
+        return !operand;
+    assert(false);
+}
 };
 
 class MulExpAST : public BaseAST {
@@ -141,7 +340,8 @@ class MulExpAST : public BaseAST {
   unique_ptr<BaseAST> unaryexp;
   string op;
   int kind;
- string Tokoopa() const override{
+
+  string Tokoopa() const override{
     if(kind==0){
       return unaryexp->Tokoopa();
     }
@@ -164,7 +364,22 @@ class MulExpAST : public BaseAST {
       assert(false);
       return "";
     }
- }
+  }
+
+  int Calc() const override {
+    if(kind==0)
+        return unaryexp->Calc();
+
+    int lhs=mulexp->Calc();
+    int rhs=unaryexp->Calc();
+    if(op=="*")
+        return lhs*rhs;
+    if(op=="/")
+        return lhs/rhs;
+    if(op=="%")
+        return lhs%rhs;
+    assert(false);
+  }
 };
 
 class AddExpAST : public BaseAST {
@@ -173,7 +388,8 @@ class AddExpAST : public BaseAST {
   string op;
   unique_ptr<BaseAST> addexp;
   int kind;
- string Tokoopa() const override{
+
+  string Tokoopa() const override{
     if(kind==0){
       return mulexp->Tokoopa();
     }
@@ -192,7 +408,20 @@ class AddExpAST : public BaseAST {
       assert(false);
       return "";
     }
- }
+  }
+
+  int Calc() const override {
+    if(kind==0){
+        return mulexp->Calc();
+    }
+    int lhs = addexp->Calc();
+    int rhs = mulexp->Calc();
+    if(op=="+")
+        return lhs+rhs;
+    if(op=="-")
+        return lhs-rhs;
+    assert(false);
+  }
 };
 
 class RelExpAST : public BaseAST {
@@ -201,7 +430,8 @@ class RelExpAST : public BaseAST {
   unique_ptr<BaseAST> relexp;
   string op;
   int kind;
- string Tokoopa() const override{
+
+  string Tokoopa() const override{
     if(kind==0){
       return addexp->Tokoopa();
     }
@@ -229,6 +459,29 @@ class RelExpAST : public BaseAST {
       return "";
     }
   }
+
+  int Calc() const override {
+    if(kind==0){
+      return addexp->Calc();
+    }
+    else{
+      int lhs = relexp->Calc();
+      int rhs = addexp->Calc();
+      if(op=="<"){
+        return lhs<rhs;
+      }
+      if(op==">"){
+        return lhs>rhs;
+      }
+      if(op=="<="){
+        return lhs<=rhs;
+      }
+      if(op==">="){
+        return lhs>=rhs;
+      }
+      assert(false);
+    }
+  }
 };
 
 class EqExpAST : public BaseAST {
@@ -237,7 +490,8 @@ class EqExpAST : public BaseAST {
   unique_ptr<BaseAST> relexp;
   string op;
   int kind;
- string Tokoopa() const override{
+
+  string Tokoopa() const override{
     if(kind==0){
       return relexp->Tokoopa();
     }
@@ -257,6 +511,23 @@ class EqExpAST : public BaseAST {
       return "";
     }
   }
+
+  int Calc() const override {
+    if(kind==0){
+      return relexp->Calc();
+    }
+    else{
+      int lhs = eqexp->Calc();
+      int rhs = relexp->Calc(); 
+      if(op=="=="){
+        return lhs==rhs;
+      }
+      if(op=="!="){
+        return lhs!=rhs;
+      }
+      assert(false);
+    }
+  }
 };
 
 class LAndExpAST : public BaseAST {
@@ -265,7 +536,8 @@ class LAndExpAST : public BaseAST {
   unique_ptr<BaseAST> landexp;
   string op;
   int kind;
- string Tokoopa() const override{
+
+  string Tokoopa() const override{
     if(kind==0){
       return eqexp->Tokoopa();
     }
@@ -285,6 +557,17 @@ class LAndExpAST : public BaseAST {
       return result;
     }
   }
+
+  int Calc() const override {
+    if(kind==0){
+      return eqexp->Calc();
+    }
+    else{
+      int lhs = landexp->Calc();
+      int rhs = eqexp->Calc();
+      return lhs&&rhs;
+    }
+  }
 };
 
 class LOrExpAST : public BaseAST {
@@ -293,7 +576,8 @@ class LOrExpAST : public BaseAST {
   unique_ptr<BaseAST> lorexp;
   string op;
   int kind;
- string Tokoopa() const override{
+
+  string Tokoopa() const override{
     if(kind==0){
       return landexp->Tokoopa();
     }
@@ -313,4 +597,49 @@ class LOrExpAST : public BaseAST {
       return result;
     }
   }
+
+  int Calc() const override{
+    if(kind==0){
+      return landexp->Calc();
+    }
+    else{
+      int lhs = lorexp->Calc();
+      int rhs = landexp->Calc();
+      return lhs||rhs;
+    }
+  }
 };
+
+class LValAST : public BaseAST {
+ public:
+  string ident;
+  
+  string Tokoopa() const override {
+    auto it = symbol_table.find(ident);
+    assert(it != symbol_table.end());
+    const auto &sym = it->second;
+
+    if (sym.is_const)
+        return to_string(sym.const_value);
+
+    string result = "%" + to_string(temp_id++);
+    cout << "  " << result
+        << " = load " << sym.koopa_name << endl;
+
+    return result;
+  }
+
+  int Calc() const override {
+    auto it = symbol_table.find(ident);
+    assert(it != symbol_table.end());
+    assert(it->second.is_const);
+    return it->second.const_value;
+  }
+
+  string Addr() const override {
+    auto it = symbol_table.find(ident);
+    assert(it != symbol_table.end());
+    assert(!it->second.is_const);
+    return it->second.koopa_name;
+  }
+  };
