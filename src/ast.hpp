@@ -16,6 +16,7 @@ struct Symbol {
 };
 extern int temp_id;
 extern std::unordered_map<std::string, Symbol> symbol_table;
+extern bool block_terminated = false;
 
 // 所有 AST 的基类
 class BaseAST {
@@ -52,6 +53,7 @@ class FuncDefAST : public BaseAST {
 
   string Tokoopa() const override {
     temp_id=0;
+    block_terminated = false;
     std::cout << "fun @" << ident << "(): ";
     func_type->Tokoopa();
     std::cout << " {" << endl;
@@ -81,6 +83,9 @@ class BlockAST : public BaseAST{
   string Tokoopa() const override {
     std::cout << "%entry:" << endl;
     for (const auto &item : *block_items) {
+      if (block_terminated) {
+        break;
+      }
       item->Tokoopa();
     }
     return "";
@@ -235,6 +240,7 @@ class StmtAST : public BaseAST {
     else{
       string value = exp->Tokoopa();
       cout << "  ret " << value;   
+      block_terminated = true;
       return "";
     }
   }
