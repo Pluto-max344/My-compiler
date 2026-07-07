@@ -230,7 +230,6 @@ class FuncDefAST : public BaseAST {
     temp_id = 0;
     var_id = 0;
     label_id = 0;
-    koopa_id = 0;
     block_terminated = false;
     while_entry_stack.clear();
     while_end_stack.clear();
@@ -305,6 +304,7 @@ class CompUnitAST : public BaseAST {
 
   string Tokoopa() const override {
     EnterScope();
+    koopa_id = 0;
     InsertLibraryFunctions(); // 先登记库函数
 
     // 再登记全部用户函数，但此时不要生成函数体
