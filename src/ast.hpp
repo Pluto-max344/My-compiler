@@ -297,6 +297,23 @@ class FuncTypeAST : public BaseAST {
   }
 }; 
 
+class DeclAST : public BaseAST {
+ public:
+  unique_ptr<BaseAST> const_decl;
+  unique_ptr<BaseAST> var_decl;
+  int kind;
+
+  string Tokoopa() const override {
+    if(kind==0){
+      const_decl->Tokoopa();
+    }
+    else{
+      var_decl->Tokoopa();
+    }
+    return "";
+  }
+};
+
 class CompUnitAST : public BaseAST {
  public:
   // 一个编译单元中可能有多个函数定义
@@ -326,9 +343,23 @@ class CompUnitAST : public BaseAST {
     EmitLibraryDecls();
     cout << endl;
     
+    // 先输出全部顶层全局声明
     for (const auto &item : items) {
-      item->Tokoopa();
-      cout << endl;
+      auto decl = dynamic_cast<const DeclAST *>(item.get());
+      if (decl != nullptr) {
+        decl->Tokoopa();
+      }
+    }
+
+    cout << endl;
+
+    // 再输出全部函数体
+    for (const auto &item : items) {
+      auto func = dynamic_cast<const FuncDefAST *>(item.get());
+      if (func != nullptr) {
+        func->Tokoopa();
+        cout << endl;
+      }
     }
     
     in_global_scope = false;
@@ -390,22 +421,6 @@ class BlockItemAST : public BaseAST {
   }
 };
 
-class DeclAST : public BaseAST {
- public:
-  unique_ptr<BaseAST> const_decl;
-  unique_ptr<BaseAST> var_decl;
-  int kind;
-
-  string Tokoopa() const override {
-    if(kind==0){
-      const_decl->Tokoopa();
-    }
-    else{
-      var_decl->Tokoopa();
-    }
-    return "";
-  }
-};
 
 class ConstDeclAST : public BaseAST {
  public:
@@ -499,7 +514,7 @@ class VarDefAST : public BaseAST {
       InsertSymbol(ident, Symbol{SymbolKind::Variable,0,koopa_name,"",{}});
       return "";
     }
-    string addr = KoopaName(ident);
+    string addr = VarName(ident);
     cout<< "  " << addr << " = alloc i32" << endl;
 
     InsertSymbol(ident,Symbol{SymbolKind::Variable,0,addr,"",{}});
