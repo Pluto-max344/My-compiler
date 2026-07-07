@@ -30,6 +30,7 @@ unordered_map<koopa_raw_value_t, int> value_offset;
 unordered_map<koopa_raw_value_t, int> param_index;
 int stack_size = 0;
 int cur_offset = 0;
+string current_func_name;
 // 当前函数是否出现 call
 bool need_save_ra = false;
 
@@ -125,10 +126,12 @@ void StoreToStack(const string &reg, int offset) {
 
 string GetLabelName(const char *name) {
   string label(name);
+
   if (!label.empty() && label[0] == '%') {
     label.erase(0, 1);
   }
-  return label;
+
+  return current_func_name + "_" + label;
 }
 
 void Visit(const koopa_raw_program_t &program) {
@@ -172,6 +175,7 @@ void Visit(const koopa_raw_function_t &func) {
   }
   // Koopa 中函数名是 @main，RISC-V 中要写 main
   const char *func_name = func->name + 1;
+  current_func_name = func_name;
 
   cout << "  .text\n";
   cout << "  .globl " << func_name << "\n";
@@ -248,9 +252,10 @@ void Visit(const koopa_raw_function_t &func) {
 
 // 访问基本块
 void Visit(const koopa_raw_basic_block_t &bb) {
+  string raw_label = (bb->name);
   string label = GetLabelName(bb->name);
 
-  if (label != "entry") {
+  if (raw_label != "entry") {
     cout << label << ":" << endl;
   }
 
