@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include <algorithm>
 
 #include "riscv.hpp"
 
@@ -17,22 +18,60 @@ void Visit(const koopa_raw_function_t &func);
 void Visit(const koopa_raw_basic_block_t &bb);
 void Visit(const koopa_raw_value_t &value);
 void Visit(const koopa_raw_value_t &value,const koopa_raw_binary_t &binary);
+void Visit(const koopa_raw_value_t &value,const koopa_raw_global_alloc_t &global_alloc);
 
 void Visit(const koopa_raw_return_t &ret);
 void Visit(const koopa_raw_branch_t &branch);
 void Visit(const koopa_raw_jump_t &jump);
+void Visit(const koopa_raw_value_t &value,const koopa_raw_call_t &call);
 
 // Koopa value -> 保存该 value 结果的栈地址
 unordered_map<koopa_raw_value_t, int> value_offset;
+unordered_map<koopa_raw_value_t, int> param_index;
 int stack_size = 0;
 int cur_offset = 0;
+// 当前函数是否出现 call
+bool need_save_ra = false;
+
+// 当前函数为保存 ra 留出的槽位；没有 call 时为 -1
+int ra_offset = -1;
+
+// 当前函数给“第 9 个及以后实参”预留的空间大小
+int outgoing_arg_size = 0;
 
 //栈中变量上载到临时寄存器中
 void LoadValue(const koopa_raw_value_t &value, const string &reg) {
+  //整数
   if (value->kind.tag == KOOPA_RVT_INTEGER) {
     cout << "  li " << reg << ", "
          << value->kind.data.integer.value << endl;
   } else {
+    // 当前函数的形参
+    if (param_index.count(value)) {
+      int index = param_index.at(value);
+
+      // 前 8 个形参来自 a0 ~ a7
+      if (index < 8) {
+        cout << "  mv " << reg << ", a" << index << endl;
+      }
+      // 第 9 个及以后形参在调用者栈帧中
+      else {
+        int offset = stack_size + (index - 8) * 4;
+
+        if (offset >= -2048 && offset <= 2047) {
+          cout << "  lw " << reg << ", "
+              << offset << "(sp)" << endl;
+        } else {
+          cout << "  li t6, " << offset << endl;
+          cout << "  add t6, sp, t6" << endl;
+          cout << "  lw " << reg << ", 0(t6)" << endl;
+        }
+      }
+
+      return;
+    }
+    
+    //其他局部变量
     int offset = value_offset.at(value);
     if (offset >= -2048 && offset <= 2047) {
       cout << "  lw " << reg << ", " << offset << "(sp)" << endl;
@@ -60,6 +99,16 @@ void AddSp(int delta) {
   } else {
     cout << "  li t0, " << delta << endl;
     cout << "  add sp, sp, t0" << endl;
+  }
+}
+
+void LoadFromStack(const string&reg, int offset) {
+  if (offset >= -2048 && offset <= 2047) {
+    cout << "  lw " << reg << ", " << offset << "(sp)" << endl;
+  } else {
+    cout << "  li t6, " << offset << endl;
+    cout << "  add t6, sp, t6" << endl;
+    cout << "  lw " << reg << ", 0(t6)" << endl;
   }
 }
 
@@ -117,6 +166,10 @@ void Visit(const koopa_raw_slice_t &slice) {
 
 //访问函数
 void Visit(const koopa_raw_function_t &func) {
+  // decl 的 bbs 为空，只声明、不生成汇编
+  if (func->bbs.len == 0) {
+    return;
+  }
   // Koopa 中函数名是 @main，RISC-V 中要写 main
   const char *func_name = func->name + 1;
 
@@ -125,20 +178,69 @@ void Visit(const koopa_raw_function_t &func) {
   cout << func_name << ":\n";
 
   cur_offset = 0;
+  stack_size = 0;
   value_offset.clear();
+  need_save_ra = false;
+  ra_offset = -1;
+  outgoing_arg_size = 0;
+
+  int max_extra_args = 0;
+
+  param_index.clear();
+
+  for (size_t i = 0; i < func->params.len; i++) {
+    auto param = reinterpret_cast<koopa_raw_value_t>(
+        func->params.buffer[i]
+    );
+
+    param_index[param] = i;
+  }
 
   for (size_t i = 0; i < func->bbs.len; ++i) {
     auto bb = reinterpret_cast<koopa_raw_basic_block_t>(func->bbs.buffer[i]);
     for (size_t j = 0; j < bb->insts.len; ++j) {
       auto value = reinterpret_cast<koopa_raw_value_t>(bb->insts.buffer[j]);
       AllocStack(value);
+
+      if (value->kind.tag == KOOPA_RVT_CALL) {
+        need_save_ra = true;
+
+        auto call = value->kind.data.call;
+        int extra_args = static_cast<int>(call.args.len) - 8;
+        max_extra_args = max(max_extra_args, extra_args);
+      }
     }
   }
 
-  stack_size = (cur_offset + 15) / 16 * 16;
+  // S：目前已经分配出的局部 value 空间
+  int local_size = cur_offset;
+
+  // A：最多一次调用中，第 9 个及之后参数所需空间
+  outgoing_arg_size = max(0, max_extra_args) * 4;
+
+  // 因为调用参数区放在栈帧底部，
+  // 所有已有局部变量槽位整体向上平移 A 字节，避免冲突
+  for (auto &item : value_offset) {
+    item.second += outgoing_arg_size;
+  }
+
+  // R：有 call 才保存 ra
+  int ra_size = need_save_ra ? 4 : 0;
+
+  // 向上对齐到 16 字节
+  stack_size = local_size + outgoing_arg_size + ra_size;
+  stack_size = (stack_size + 15) / 16 * 16;
+
+  if (need_save_ra) {
+    ra_offset = stack_size - 4;
+  }
 
   if (stack_size != 0) {
     AddSp(-stack_size);
+  }
+
+  if (need_save_ra) {
+    StoreToStack("ra", ra_offset);
   }
 
   Visit(func->bbs);
@@ -180,8 +282,16 @@ void Visit(const koopa_raw_value_t &value) {
     case KOOPA_RVT_LOAD: {
       auto src = kind.data.load.src;
 
-      LoadValue(src,"t0");
-      StoreToStack("t0",value_offset.at(value));
+      if (src->kind.tag == KOOPA_RVT_GLOBAL_ALLOC) {
+        string name = src->name + 1;
+
+        cout << "  la t0, " << name << endl;
+        cout << "  lw t0, 0(t0)" << endl;
+      } else {
+        LoadValue(src, "t0");
+      }
+
+      StoreToStack("t0", value_offset.at(value));
       break;
     }
 
@@ -190,7 +300,16 @@ void Visit(const koopa_raw_value_t &value) {
       auto dest = kind.data.store.dest;
 
       LoadValue(val, "t0");
-      StoreToStack("t0",value_offset.at(dest));
+
+      if (dest->kind.tag == KOOPA_RVT_GLOBAL_ALLOC) {
+        string name = dest->name + 1;
+
+        cout << "  la t1, " << name << endl;
+        cout << "  sw t0, 0(t1)" << endl;
+      } else {
+        StoreToStack("t0", value_offset.at(dest));
+      }
+
       break;
     }
 
@@ -202,6 +321,14 @@ void Visit(const koopa_raw_value_t &value) {
       Visit(kind.data.jump);
       break;
 
+    case KOOPA_RVT_CALL:
+      Visit(value,kind.data.call);
+      break;
+
+    case KOOPA_RVT_GLOBAL_ALLOC:
+      Visit(value, kind.data.global_alloc);
+      break;
+
     default:
       assert(false);
   }
@@ -211,6 +338,11 @@ void Visit(const koopa_raw_value_t &value) {
 void Visit(const koopa_raw_return_t &ret) {
   if (ret.value) {
     LoadValue(ret.value, "a0");
+  }
+
+  // 当前函数调用过别人时，ra 曾保存在自己的栈帧里
+  if (need_save_ra) {
+    LoadFromStack("ra", ra_offset);
   }
 
   if (stack_size != 0) {
@@ -235,6 +367,58 @@ void Visit(const koopa_raw_branch_t &branch) {
 void Visit(const koopa_raw_jump_t &jump) {
   string target_label = GetLabelName(jump.target->name);
   cout << "  j " << target_label << endl;
+}
+
+//访问call指令
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_call_t &call) {
+  for (size_t i = 0; i < call.args.len; i++) {
+    auto arg = reinterpret_cast<koopa_raw_value_t>(call.args.buffer[i]);
+
+    LoadValue(arg, "t0");
+
+    if (i < 8) {
+      cout << "  mv a" << i << ", t0" << endl;
+    } else {
+      StoreToStack("t0", (i - 8) * 4);
+    }
+  }
+
+  string callee_name = call.callee->name + 1;
+  cout << "  call " << callee_name << endl;
+
+  // 只有 %0 = call ... 才保存 a0
+  if (value->ty->tag != KOOPA_RTT_UNIT) {
+    StoreToStack("a0", value_offset.at(value));
+  }
+}
+
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_global_alloc_t &global_alloc) {
+  // value->name 是 "@var"
+  // 汇编标签中不需要 @
+  string name = value->name + 1;
+
+  cout << "  .data" << endl;
+  cout << "  .globl " << name << endl;
+  cout << name << ":" << endl;
+
+  auto init = global_alloc.init;
+
+  // global @var = alloc i32, zeroinit
+  if (init->kind.tag == KOOPA_RVT_ZERO_INIT) {
+    cout << "  .zero 4" << endl;
+  }
+
+  // global @var = alloc i32, 233
+  else if (init->kind.tag == KOOPA_RVT_INTEGER) {
+    cout << "  .word "
+         << init->kind.data.integer.value << endl;
+  }
+
+  else {
+    assert(false);
+  }
 }
 
 //访问表达式指令

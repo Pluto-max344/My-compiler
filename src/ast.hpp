@@ -9,25 +9,46 @@
 
 using namespace std;
 
-struct Symbol {
-  bool is_const;          // true 表示常量，false 表示变量
-  int const_value;        // 常量值
-  string koopa_name;      // 变量对应的 alloc 地址，比如 @x 或 %x
+enum class SymbolKind {
+  Const,
+  Variable,
+  Function
 };
+
+struct Symbol {
+  SymbolKind kind;
+
+  // 常量时使用
+  int const_value = 0;
+
+  // 变量时使用：对应 %a_0、@g 等
+  string koopa_name;
+
+  // 函数时使用
+  string return_type;      // "int" 或 "void"
+  vector<string> param_types;
+};
+
 extern int temp_id;
+extern int koopa_id;
 extern int var_id;
 extern vector<unordered_map<string, Symbol>> symbol_tables;
 extern bool block_terminated;
 extern int label_id;
 extern vector<string> while_entry_stack;
 extern vector<string> while_end_stack;
+extern bool in_global_scope;
 
 inline string LabelName(const string &prefix) {
   return "%" + prefix + "_" + to_string(label_id++);
 }
 
 inline string KoopaName(const string &ident) {
-  return "@" + ident + "_" + to_string(var_id++);
+  return "@" + ident + "_" + to_string(koopa_id++);
+}
+
+inline string VarName(const string &ident) {
+  return "%" + ident + "_" + to_string(var_id++);
 }
 
 inline void EnterScope() {
@@ -60,6 +81,85 @@ inline void InsertSymbol(const string &ident, const Symbol &symbol) {
   assert(!current_scope.count(ident));
 
   current_scope[ident] = symbol;
+}
+
+inline void InsertLibraryFunctions() {
+  InsertSymbol("getint", {
+      SymbolKind::Function,
+      0,
+      "@getint",
+      "int",
+      {}
+  });
+
+  InsertSymbol("getch", {
+      SymbolKind::Function,
+      0,
+      "@getch",
+      "int",
+      {}
+  });
+
+  InsertSymbol("getarray", {
+      SymbolKind::Function,
+      0,
+      "@getarray",
+      "int",
+      {"int[]"}
+  });
+
+  InsertSymbol("putint", {
+      SymbolKind::Function,
+      0,
+      "@putint",
+      "void",
+      {"int"}
+  });
+
+  InsertSymbol("putch", {
+      SymbolKind::Function,
+      0,
+      "@putch",
+      "void",
+      {"int"}
+  });
+
+  InsertSymbol("putarray", {
+      SymbolKind::Function,
+      0,
+      "@putarray",
+      "void",
+      {"int", "int[]"}
+  });
+
+  InsertSymbol("starttime", {
+      SymbolKind::Function,
+      0,
+      "@starttime",
+      "void",
+      {}
+  });
+
+  InsertSymbol("stoptime", {
+      SymbolKind::Function,
+      0,
+      "@stoptime",
+      "void",
+      {}
+  });
+}
+
+inline void EmitLibraryDecls() {
+  cout << "decl @getint(): i32" << endl;
+  cout << "decl @getch(): i32" << endl;
+  cout << "decl @getarray(*i32): i32" << endl;
+
+  cout << "decl @putint(i32)" << endl;
+  cout << "decl @putch(i32)" << endl;
+  cout << "decl @putarray(i32, *i32)" << endl;
+
+  cout << "decl @starttime()" << endl;
+  cout << "decl @stoptime()" << endl;
 }
 
 // 所有 AST 的基类
@@ -119,23 +219,6 @@ inline void VisitWhile(const BaseAST *cond_ast,
   block_terminated = false;
 }
 
-class CompUnitAST : public BaseAST {
- public:
-  // 一个编译单元中可能有多个函数定义
-  vector<unique_ptr<BaseAST>> func_defs;
-
-  string Tokoopa() const override {
-    EnterScope();
-    // 依次输出每一个函数的 Koopa IR
-    for (const auto &func_def : func_defs) {
-      func_def->Tokoopa();
-      cout << endl;
-    }
-    ExitScope();
-    return "";
-  }
-};
-
 class FuncDefAST : public BaseAST {
  public:
   std::unique_ptr<BaseAST> func_type;
@@ -147,9 +230,13 @@ class FuncDefAST : public BaseAST {
     temp_id = 0;
     var_id = 0;
     label_id = 0;
+    koopa_id = 0;
     block_terminated = false;
     while_entry_stack.clear();
     while_end_stack.clear();
+
+    bool old_global_scope = in_global_scope;
+    in_global_scope = false;
 
     EnterScope();
 
@@ -162,27 +249,27 @@ class FuncDefAST : public BaseAST {
           cout << ", ";
         }
         param_names.push_back((*f_params)[i]->Tokoopa());
+      }
     }
     cout<< ")";
-    func_type->Tokoopa();
+    string type_name = func_type->Tokoopa();
     std::cout << " {" << endl;
     cout << "%entry:" << endl;
     
     // 给每个形参分配局部变量空间
     for (const auto &param_name : param_names) {
-      string addr = NewVarName(param_name);
+      string addr = VarName(param_name);
 
       cout << "  " << addr << " = alloc i32" << endl;
-      cout << "  store %" << param_name << ", " << addr << endl;
+      cout << "  store @" << param_name << ", " << addr << endl;
 
       // 以后函数体里使用 a，实际访问的是 %a_0
-      InsertSymbol(param_name, Symbol{false, 0, addr});
+      InsertSymbol(param_name, Symbol{SymbolKind::Variable, 0, addr,"",{}});
     }
-
 
     block->Tokoopa();
     if (!block_terminated) {
-      if(func_type == "int"){
+      if(type_name == "int"){
         cout << "  ret 0" << endl;
       }
       else{
@@ -192,9 +279,9 @@ class FuncDefAST : public BaseAST {
 
     ExitScope();
 
-    std::cout << endl;
-    std::cout << "}";
+    in_global_scope = old_global_scope;
 
+    std::cout << "}";
     return "";
   }
 };
@@ -207,11 +294,51 @@ class FuncTypeAST : public BaseAST {
     if (type_name == "int"){
       std::cout << ": i32";
     }
-    return "";
+    return type_name;
   }
 }; 
 
-class FuncFParam : public BaseAST {
+class CompUnitAST : public BaseAST {
+ public:
+  // 一个编译单元中可能有多个函数定义
+  vector<unique_ptr<BaseAST>> items;
+
+  string Tokoopa() const override {
+    EnterScope();
+    InsertLibraryFunctions(); // 先登记库函数
+
+    // 再登记全部用户函数，但此时不要生成函数体
+    for (const auto &item : items) {
+      auto func = dynamic_cast<const FuncDefAST *>(item.get());
+
+      if (func != nullptr) {
+        auto type = dynamic_cast<const FuncTypeAST *>(func->func_type.get());
+        Symbol sym;
+        sym.kind = SymbolKind::Function;
+        sym.return_type = type->type_name; 
+        InsertSymbol(func->ident, sym);
+      }
+    }
+
+    in_global_scope = true;
+
+    // 在 Koopa IR 中提前声明库函数
+    EmitLibraryDecls();
+    cout << endl;
+    
+    for (const auto &item : items) {
+      item->Tokoopa();
+      cout << endl;
+    }
+    
+    in_global_scope = false;
+
+    ExitScope();
+    return "";
+  }
+};
+
+class FuncFParamAST : public BaseAST {
  public:
   string btype;
   string ident;
@@ -219,7 +346,6 @@ class FuncFParam : public BaseAST {
   string Tokoopa() const override{
     string addr = "@" + ident;
     cout<< addr << ": i32";
-    InsertSymbol(ident,Symbol{false,0,addr});
     return ident;
   }
 };
@@ -227,16 +353,21 @@ class FuncFParam : public BaseAST {
 class BlockAST : public BaseAST {
  public:
   unique_ptr<vector<unique_ptr<BaseAST>>> block_items;
+  bool is_func_body = false;
 
   string Tokoopa() const override {
-    EnterScope();
+    if (!is_func_body) {
+      EnterScope();
+    }
     for (const auto &item : *block_items) {
       if (block_terminated) {
         break;
       }
       item->Tokoopa();
     }
-    ExitScope();
+    if (!is_func_body) {
+      ExitScope();
+    }
     return "";
   }
 };
@@ -296,7 +427,7 @@ class ConstDefAST : public BaseAST {
 
   string Tokoopa() const override {
     int value = const_init_val->Calc();
-    InsertSymbol(ident, Symbol{true,value,""});
+    InsertSymbol(ident, Symbol{SymbolKind::Const,value,"","",{}});
     return "";
   }
 };
@@ -348,10 +479,30 @@ class VarDefAST : public BaseAST {
   string ident;
 
   string Tokoopa() const override{
+    if (in_global_scope) {
+      int init_value = 0;
+      if (init_val) {
+        init_value = init_val->Calc();
+      }
+
+      string koopa_name = "@" + ident;
+
+      if(init_value == 0){
+        cout << "global " << koopa_name
+          << " = alloc i32, zeroinit" << endl;
+      }
+      else{
+        cout << "global " << koopa_name
+          << " = alloc i32, " << init_value << endl;
+      }
+      
+      InsertSymbol(ident, Symbol{SymbolKind::Variable,0,koopa_name,"",{}});
+      return "";
+    }
     string addr = KoopaName(ident);
     cout<< "  " << addr << " = alloc i32" << endl;
 
-    InsertSymbol(ident,Symbol{false,0,addr});
+    InsertSymbol(ident,Symbol{SymbolKind::Variable,0,addr,"",{}});
 
     if(init_val){
       string value = init_val->Tokoopa();
@@ -634,20 +785,69 @@ class UnaryExpAST : public BaseAST {
       //primaryexp
       return primaryexp->Tokoopa();
     }
-    else if(kind == 1){
-      //ident()
-      cout<< "  call @" << ident << "()" << endl;
-    }
-    else if(kind == 2){
-      //ident(func_r_params)
-      cout<< "  call @" << ident << "(" ;
-      for (size_t i = 0; i < r_params->size(); i++) {
-        if (i != 0) {
-          cout << ", ";
-        }
-        (*r_params)[i]->Tokoopa();
+    else if (kind == 1) {
+      // IDENT '(' ')'
+      const Symbol &sym = FindSymbol(ident);
+      assert(sym.kind == SymbolKind::Function);
+
+      if (sym.return_type == "int") {
+        string result = "%" + to_string(temp_id++);
+
+        cout << "  " << result
+            << " = call @" << ident << "()" << endl;
+
+        return result;
       }
-      cout<< ")" << endl;
+      else {
+        cout << "  call @" << ident << "()" << endl;
+        return "";
+      }
+    }
+    else if (kind == 2) {
+      // IDENT '(' FuncRParams ')'
+      const Symbol &sym = FindSymbol(ident);
+      assert(sym.kind == SymbolKind::Function);
+
+      if (sym.return_type == "int") {
+        string result = "%" + to_string(temp_id++);
+        vector<string> param_values;
+
+        // 第一轮：先计算所有实参
+        for (size_t i = 0; i < r_params->size(); i++) {
+          string value = (*r_params)[i]->Tokoopa();
+          param_values.push_back(value);
+        }
+        cout << "  " << result
+            << " = call @" << ident << "(";
+
+        for (size_t i = 0; i < r_params->size(); i++) {
+          if (i != 0) {
+            cout << ", ";
+          }
+          cout << param_values[i];
+        }
+        cout << ")" << endl;
+        return result;
+      }
+      else {
+        vector<string> param_values;
+
+        // 第一轮：先计算所有实参
+        for (size_t i = 0; i < r_params->size(); i++) {
+          string value = (*r_params)[i]->Tokoopa();
+          param_values.push_back(value);
+        }
+        cout << "  call @" << ident << "(";
+
+        for (size_t i = 0; i < r_params->size(); i++) {
+          if (i != 0) {
+            cout << ", ";
+          }
+          cout << param_values[i];
+        }
+        cout << ")" << endl;
+        return "";
+      }
     }
     else{
       //unaryop unaryexp
@@ -1009,7 +1209,7 @@ class LValAST : public BaseAST {
   string Tokoopa() const override {
     const Symbol &sym = FindSymbol(ident);
 
-    if (sym.is_const) {
+    if (sym.kind == SymbolKind::Const) {
       return to_string(sym.const_value);
     }
 
@@ -1021,13 +1221,13 @@ class LValAST : public BaseAST {
 
   int Calc() const override {
     const Symbol &sym = FindSymbol(ident);
-    assert(sym.is_const);
+    assert(sym.kind == SymbolKind::Const);
     return sym.const_value;
   }
 
   string Addr() const override {
     const Symbol &sym = FindSymbol(ident);
-    assert(!sym.is_const);
+    assert(sym.kind == SymbolKind::Variable);
     return sym.koopa_name;
   }
 };

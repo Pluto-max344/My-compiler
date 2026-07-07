@@ -51,7 +51,8 @@ using namespace std;
 %token LE GE EQ NE AND OR
 
 // 非终结符的类型定义
-%type <ast_val> FuncDef FuncType Block BlockItem FuncFParam
+%type <ast_val> CompUnit
+%type <ast_val> TopLevel Block BlockItem FuncFParam
 %type <ast_val> Stmt MatchedStmt OpenStmt
 %type <ast_val> Exp PrimaryExp UnaryExp MulExp AddExp
 %type <ast_val> RelExp EqExp LAndExp LOrExp
@@ -62,7 +63,7 @@ using namespace std;
 %type <const_defs> ConstDefList
 %type <var_defs> VarDefList
 %type <func_f_params> FuncFParams
-%type <func_r_params> FuncFParams
+%type <func_r_params> FuncRParams
 
 %type <str_val> UnaryOp BType
 %type <int_val> Number
@@ -75,52 +76,121 @@ using namespace std;
 // 此时我们应该把 FuncDef 返回的结果收集起来, 作为 AST 传给调用 parser 的函数
 // $1 指代规则里第一个符号的返回值, 也就是 FuncDef 的返回值
 CompUnit
-  : FuncDef {
+  : TopLevel {
     auto comp_unit = make_unique<CompUnitAST>();
-    comp_unit->func_def = unique_ptr<BaseAST>($1);
+    comp_unit->items.push_back(unique_ptr<BaseAST>($1));
+
     CompUnitAST* raw_ptr = comp_unit.get();
     ast = std::move(comp_unit);
     $$ = raw_ptr;
   }
-  | CompUnit FuncDef {
-    auto comp_unit = static_cast<CompUnitAST*>($1);
-
-    comp_unit->func_defs.push_back(
-        unique_ptr<BaseAST>($2)
-    );
+  | CompUnit TopLevel {
+    auto comp_unit = (CompUnitAST*)$1;
+    comp_unit->items.push_back(unique_ptr<BaseAST>($2));
     $$ = comp_unit;
   }
   ;
 
-// FuncDef ::= FuncType IDENT '(' ')' Block;
-// 我们这里可以直接写 '(' 和 ')', 因为之前在 lexer 里已经处理了单个字符的情况
-// 解析完成后, 把这些符号的结果收集起来, 然后拼成一个新的字符串, 作为结果返回
-// $$ 表示非终结符的返回值, 我们可以通过给这个符号赋值的方法来返回结果
-// 你可能会问, FuncType, IDENT 之类的结果已经是字符串指针了
-// 为什么还要用 unique_ptr 接住它们, 然后再解引用, 把它们拼成另一个字符串指针呢
-// 因为所有的字符串指针都是我们 new 出来的, new 出来的内存一定要 delete
-// 否则会发生内存泄漏, 而 unique_ptr 这种智能指针可以自动帮我们 delete
-// 虽然此处你看不出用 unique_ptr 和手动 delete 的区别, 但当我们定义了 AST 之后
-// 这种写法会省下很多内存管理的负担
-FuncDef
-  : FuncType IDENT '(' ')' Block {
-    auto ast = new FuncDefAST();
-    ast->func_type = unique_ptr<BaseAST>($1);
-    ast->ident = *unique_ptr<string>($2);
-    ast->block = unique_ptr<BaseAST>($5);
+TopLevel
+  : ConstDecl {
+    auto ast = new DeclAST();
+    ast->kind = 0;
+    ast->const_decl = unique_ptr<BaseAST>($1);
     $$ = ast;
   }
-  | FuncType IDENT '(' FuncFParams ')' Block {
+
+  | INT VarDefList ';' {
+    auto var_decl = new VarDeclAST();
+    var_decl->btype = "int";
+    var_decl->var_defs =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+
+    for (auto def : *$2) {
+      var_decl->var_defs->emplace_back(def);
+    }
+    delete $2;
+
+    auto ast = new DeclAST();
+    ast->kind = 1;
+    ast->var_decl = unique_ptr<BaseAST>(var_decl);
+    $$ = ast;
+  }
+
+  | INT IDENT '(' ')' Block {
     auto ast = new FuncDefAST();
-    ast->func_type = unique_ptr<BaseAST>($1);
+
+    auto func_type = new FuncTypeAST();
+    func_type->type_name = "int";
+    ast->func_type = unique_ptr<BaseAST>(func_type);
+
     ast->ident = *unique_ptr<string>($2);
+
+    auto block = (BlockAST*)$5;
+    block->is_func_body = true;
+    ast->block = unique_ptr<BaseAST>(block);
+
+    $$ = ast;
+  }
+
+  | INT IDENT '(' FuncFParams ')' Block {
+    auto ast = new FuncDefAST();
+
+    auto func_type = new FuncTypeAST();
+    func_type->type_name = "int";
+    ast->func_type = unique_ptr<BaseAST>(func_type);
+
+    ast->ident = *unique_ptr<string>($2);
+
     ast->f_params =
         std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
     for (auto param : *$4) {
       ast->f_params->emplace_back(param);
     }
     delete $4;
-    ast->block = unique_ptr<BaseAST>($6);
+
+    auto block = (BlockAST*)$6;
+    block->is_func_body = true;
+    ast->block = unique_ptr<BaseAST>(block);
+
+    $$ = ast;
+  }
+
+  | VOID IDENT '(' ')' Block {
+    auto ast = new FuncDefAST();
+
+    auto func_type = new FuncTypeAST();
+    func_type->type_name = "void";
+    ast->func_type = unique_ptr<BaseAST>(func_type);
+
+    ast->ident = *unique_ptr<string>($2);
+
+    auto block = (BlockAST*)$5;
+    block->is_func_body = true;
+    ast->block = unique_ptr<BaseAST>(block);
+
+    $$ = ast;
+  }
+
+  | VOID IDENT '(' FuncFParams ')' Block {
+    auto ast = new FuncDefAST();
+
+    auto func_type = new FuncTypeAST();
+    func_type->type_name = "void";
+    ast->func_type = unique_ptr<BaseAST>(func_type);
+
+    ast->ident = *unique_ptr<string>($2);
+
+    ast->f_params =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto param : *$4) {
+      ast->f_params->emplace_back(param);
+    }
+    delete $4;
+
+    auto block = (BlockAST*)$6;
+    block->is_func_body = true;
+    ast->block = unique_ptr<BaseAST>(block);
+
     $$ = ast;
   }
   ;
@@ -141,23 +211,9 @@ FuncFParam
   : BType IDENT {
     auto ast = new FuncFParamAST();
     ast->btype = *unique_ptr<string>($1);
-    ast->ident = *unique_ptr<string>($1);
+    ast->ident = *unique_ptr<string>($2);
     $$ = ast;
   }
-
-// 同上, 不再解释
-FuncType
-  : VOID {
-    auto ast = new FuncTypeAST();
-    ast->type_name = std::string("void");
-    $$ = ast;
-  }
-  | INT {
-    auto ast = new FuncTypeAST();
-    ast->type_name = std::string("int");
-    $$ = ast;
-  }
-  ;
 
 Block
   : '{' '}' {
@@ -171,11 +227,9 @@ Block
 
     ast->block_items =
         std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
-
     for (auto item : *$2) {
       ast->block_items->emplace_back(item);
     }
-
     delete $2;
     $$ = ast;
   }
@@ -365,10 +419,10 @@ UnaryExp
     ast->ident = *unique_ptr<string>($1);
     ast->r_params =
         std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
-    for (auto param : *$4) {
+    for (auto param : *$3) {
       ast->r_params->emplace_back(param);
     }
-    delete $4;
+    delete $3;
     $$ = ast;
   }
   | UnaryOp UnaryExp {
