@@ -219,6 +219,18 @@ inline void VisitWhile(const BaseAST *cond_ast,
   block_terminated = false;
 }
 
+class FuncFParamAST : public BaseAST {
+ public:
+  string btype;
+  string ident;
+
+  string Tokoopa() const override{
+    string addr = "@" + ident;
+    cout<< addr << ": i32";
+    return ident;
+  }
+};
+
 class FuncDefAST : public BaseAST {
  public:
   std::unique_ptr<BaseAST> func_type;
@@ -240,6 +252,7 @@ class FuncDefAST : public BaseAST {
     EnterScope();
 
     vector<string> param_names;
+    vector<string> param_ir_names;
 
     std::cout << "fun @" << ident << "(";
     if(f_params){
@@ -247,7 +260,17 @@ class FuncDefAST : public BaseAST {
         if (i != 0) {
           cout << ", ";
         }
-        param_names.push_back((*f_params)[i]->Tokoopa());
+        auto param =
+        static_cast<FuncFParamAST *>((*f_params)[i].get());
+
+        // 源码中的参数名，例如 a
+        param_names.push_back(param->ident);
+
+        // Koopa 中的函数形参必须是局部名字，例如 %a_0
+        string ir_name = VarName(param->ident);
+        param_ir_names.push_back(ir_name);
+
+        cout << ir_name << ": i32";
       }
     }
     cout<< ")";
@@ -256,14 +279,16 @@ class FuncDefAST : public BaseAST {
     cout << "%entry:" << endl;
     
     // 给每个形参分配局部变量空间
-    for (const auto &param_name : param_names) {
-      string addr = VarName(param_name);
+    for (size_t i = 0; i < param_names.size(); i++) {
+      string addr = VarName(param_names[i]);
 
       cout << "  " << addr << " = alloc i32" << endl;
-      cout << "  store @" << param_name << ", " << addr << endl;
+      cout << "  store " << param_ir_names[i]
+          << ", " << addr << endl;
 
-      // 以后函数体里使用 a，实际访问的是 %a_0
-      InsertSymbol(param_name, Symbol{SymbolKind::Variable, 0, addr,"",{}});
+      InsertSymbol(param_names[i], Symbol{
+          SymbolKind::Variable, 0, addr, "", {}
+      });
     }
 
     block->Tokoopa();
@@ -369,17 +394,7 @@ class CompUnitAST : public BaseAST {
   }
 };
 
-class FuncFParamAST : public BaseAST {
- public:
-  string btype;
-  string ident;
 
-  string Tokoopa() const override{
-    string addr = "@" + ident;
-    cout<< addr << ": i32";
-    return ident;
-  }
-};
 
 class BlockAST : public BaseAST {
  public:
