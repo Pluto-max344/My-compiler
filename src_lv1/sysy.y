@@ -39,17 +39,20 @@ using namespace std;
   std::vector<BaseAST *> *block_items;
   std::vector<BaseAST *> *const_defs;
   std::vector<BaseAST *> *var_defs;
+  std::vector<BaseAST *> *func_f_params;
+  std::vector<BaseAST *> *func_r_params;
 }
 
 // lexer 返回的所有 token 种类的声明
 // 注意 IDENT 和 INT_CONST 会返回 token 的值, 分别对应 str_val 和 int_val
-%token INT RETURN CONST IF ELSE WHILE BREAK CONTINUE
+%token INT RETURN CONST IF ELSE WHILE BREAK CONTINUE VOID
 %token <str_val> IDENT
 %token <int_val> INT_CONST
 %token LE GE EQ NE AND OR
 
 // 非终结符的类型定义
-%type <ast_val> FuncDef FuncType Block BlockItem Stmt MatchedStmt OpenStmt
+%type <ast_val> FuncDef FuncType Block BlockItem FuncFParam
+%type <ast_val> Stmt MatchedStmt OpenStmt
 %type <ast_val> Exp PrimaryExp UnaryExp MulExp AddExp
 %type <ast_val> RelExp EqExp LAndExp LOrExp
 %type <ast_val> Decl ConstDecl ConstDef ConstInitVal ConstExp LVal
@@ -58,6 +61,8 @@ using namespace std;
 %type <block_items> BlockItemList
 %type <const_defs> ConstDefList
 %type <var_defs> VarDefList
+%type <func_f_params> FuncFParams
+%type <func_r_params> FuncFParams
 
 %type <str_val> UnaryOp BType
 %type <int_val> Number
@@ -73,7 +78,17 @@ CompUnit
   : FuncDef {
     auto comp_unit = make_unique<CompUnitAST>();
     comp_unit->func_def = unique_ptr<BaseAST>($1);
+    CompUnitAST* raw_ptr = comp_unit.get();
     ast = std::move(comp_unit);
+    $$ = raw_ptr;
+  }
+  | CompUnit FuncDef {
+    auto comp_unit = static_cast<CompUnitAST*>($1);
+
+    comp_unit->func_defs.push_back(
+        unique_ptr<BaseAST>($2)
+    );
+    $$ = comp_unit;
   }
   ;
 
@@ -95,11 +110,49 @@ FuncDef
     ast->block = unique_ptr<BaseAST>($5);
     $$ = ast;
   }
+  | FuncType IDENT '(' FuncFParams ')' Block {
+    auto ast = new FuncDefAST();
+    ast->func_type = unique_ptr<BaseAST>($1);
+    ast->ident = *unique_ptr<string>($2);
+    ast->f_params =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto param : *$4) {
+      ast->f_params->emplace_back(param);
+    }
+    delete $4;
+    ast->block = unique_ptr<BaseAST>($6);
+    $$ = ast;
+  }
   ;
+
+FuncFParams
+  : FuncFParam {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+  }
+  | FuncFParams ',' FuncFParam {
+    $1->push_back($3);
+    $$ = $1;
+  }
+  ;
+
+FuncFParam
+  : BType IDENT {
+    auto ast = new FuncFParamAST();
+    ast->btype = *unique_ptr<string>($1);
+    ast->ident = *unique_ptr<string>($1);
+    $$ = ast;
+  }
 
 // 同上, 不再解释
 FuncType
-  : INT {
+  : VOID {
+    auto ast = new FuncTypeAST();
+    ast->type_name = std::string("void");
+    $$ = ast;
+  }
+  | INT {
     auto ast = new FuncTypeAST();
     ast->type_name = std::string("int");
     $$ = ast;
@@ -220,9 +273,14 @@ MatchedStmt
     ast->kind = 7;
     $$ = ast;
   }
-  | RETURN Exp ';' {
+  | RETURN ';' {
     auto ast = new MatchedStmtAST();
     ast->kind = 8;
+    $$ = ast;
+  }
+  | RETURN Exp ';' {
+    auto ast = new MatchedStmtAST();
+    ast->kind = 9;
     ast->exp = unique_ptr<BaseAST>($2);
     $$ = ast;
   }
@@ -295,12 +353,42 @@ UnaryExp
     ast->primaryexp = unique_ptr<BaseAST>($1);
     $$ = ast;
   }
+  | IDENT '(' ')' {
+    auto ast = new UnaryExpAST();
+    ast->kind = 1;  
+    ast->ident = *unique_ptr<string>($1);
+    $$ = ast;
+  }
+  | IDENT '(' FuncRParams ')' {
+    auto ast = new UnaryExpAST();
+    ast->kind = 2;  
+    ast->ident = *unique_ptr<string>($1);
+    ast->r_params =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto param : *$4) {
+      ast->r_params->emplace_back(param);
+    }
+    delete $4;
+    $$ = ast;
+  }
   | UnaryOp UnaryExp {
     auto ast = new UnaryExpAST();
-    ast->kind = 1;  // UnaryOp UnaryExp
+    ast->kind = 3;  // UnaryOp UnaryExp
     ast->unaryop = *unique_ptr<string>($1);
     ast->unaryexp = unique_ptr<BaseAST>($2);
     $$ = ast;
+  }
+  ;
+
+FuncRParams
+  : Exp {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+  }
+  | FuncRParams ',' Exp {
+    $1->push_back($3);
+    $$ = $1;
   }
   ;
 

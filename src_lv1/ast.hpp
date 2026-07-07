@@ -121,10 +121,17 @@ inline void VisitWhile(const BaseAST *cond_ast,
 
 class CompUnitAST : public BaseAST {
  public:
-  std::unique_ptr<BaseAST> func_def;
+  // 一个编译单元中可能有多个函数定义
+  vector<unique_ptr<BaseAST>> func_defs;
 
   string Tokoopa() const override {
-    func_def->Tokoopa();
+    EnterScope();
+    // 依次输出每一个函数的 Koopa IR
+    for (const auto &func_def : func_defs) {
+      func_def->Tokoopa();
+      cout << endl;
+    }
+    ExitScope();
     return "";
   }
 };
@@ -134,25 +141,60 @@ class FuncDefAST : public BaseAST {
   std::unique_ptr<BaseAST> func_type;
   std::string ident;
   std::unique_ptr<BaseAST> block;
+  unique_ptr<vector<unique_ptr<BaseAST>>> f_params;
 
   string Tokoopa() const override {
     temp_id = 0;
     var_id = 0;
     label_id = 0;
     block_terminated = false;
-    symbol_tables.clear();
     while_entry_stack.clear();
     while_end_stack.clear();
-    std::cout << "fun @" << ident << "(): ";
+
+    EnterScope();
+
+    vector<string> param_names;
+
+    std::cout << "fun @" << ident << "(";
+    if(f_params){
+      for (size_t i = 0; i < f_params->size(); i++) {
+        if (i != 0) {
+          cout << ", ";
+        }
+        param_names.push_back((*f_params)[i]->Tokoopa());
+    }
+    cout<< ")";
     func_type->Tokoopa();
     std::cout << " {" << endl;
     cout << "%entry:" << endl;
+    
+    // 给每个形参分配局部变量空间
+    for (const auto &param_name : param_names) {
+      string addr = NewVarName(param_name);
+
+      cout << "  " << addr << " = alloc i32" << endl;
+      cout << "  store %" << param_name << ", " << addr << endl;
+
+      // 以后函数体里使用 a，实际访问的是 %a_0
+      InsertSymbol(param_name, Symbol{false, 0, addr});
+    }
+
+
     block->Tokoopa();
     if (!block_terminated) {
-      cout << "  ret 0" << endl;
+      if(func_type == "int"){
+        cout << "  ret 0" << endl;
+      }
+      else{
+        cout<< "  ret" << endl;
+      }
     }
+
+    ExitScope();
+
     std::cout << endl;
     std::cout << "}";
+
     return "";
   }
 };
@@ -163,13 +205,26 @@ class FuncTypeAST : public BaseAST {
   
   string Tokoopa() const override {
     if (type_name == "int"){
-      std::cout << "i32";
+      std::cout << ": i32";
     }
     return "";
   }
 }; 
 
-class BlockAST : public BaseAST{
+class FuncFParam : public BaseAST {
+ public:
+  string btype;
+  string ident;
+
+  string Tokoopa() const override{
+    string addr = "@" + ident;
+    cout<< addr << ": i32";
+    InsertSymbol(ident,Symbol{false,0,addr});
+    return ident;
+  }
+};
+
+class BlockAST : public BaseAST {
  public:
   unique_ptr<vector<unique_ptr<BaseAST>>> block_items;
 
@@ -422,9 +477,16 @@ class MatchedStmtAST : public BaseAST {
       block_terminated = true;
       return "";
     }
+    else if(kind == 8){
+      //return;
+      cout<< "  ret" << endl;
+      block_terminated = true;
+      return "";
+    }
     else{
+      //return exp;
       string value = exp->Tokoopa();
-      cout << "  ret " << value <<endl;   
+      cout << "  ret " << value << endl;   
       block_terminated = true;
       return "";
     }
@@ -564,27 +626,46 @@ class UnaryExpAST : public BaseAST {
   unique_ptr<BaseAST> primaryexp;
   string unaryop;
   unique_ptr<BaseAST> unaryexp;
+  string ident;
+  unique_ptr<vector<unique_ptr<BaseAST>>> r_params;
 
   string Tokoopa() const override{
     if(kind==0){
-        return primaryexp->Tokoopa();
+      //primaryexp
+      return primaryexp->Tokoopa();
+    }
+    else if(kind == 1){
+      //ident()
+      cout<< "  call @" << ident << "()" << endl;
+    }
+    else if(kind == 2){
+      //ident(func_r_params)
+      cout<< "  call @" << ident << "(" ;
+      for (size_t i = 0; i < r_params->size(); i++) {
+        if (i != 0) {
+          cout << ", ";
+        }
+        (*r_params)[i]->Tokoopa();
+      }
+      cout<< ")" << endl;
     }
     else{
-        string operand = unaryexp->Tokoopa();
-        if(unaryop=="+"){
-          return operand;
-        }
-        string result = "%" + to_string(temp_id++);
-        if(unaryop=="-"){
-          cout<< "  " << result << " = sub 0, " << operand <<endl; 
-          return result;
-        }
-        if(unaryop=="!"){
-          cout << "  " << result << " = eq " << operand << ", 0" << endl;
-          return result;
-        }
-        assert(false);
-        return "";
+      //unaryop unaryexp
+      string operand = unaryexp->Tokoopa();
+      if(unaryop=="+"){
+        return operand;
+      }
+      string result = "%" + to_string(temp_id++);
+      if(unaryop=="-"){
+        cout<< "  " << result << " = sub 0, " << operand <<endl; 
+        return result;
+      }
+      if(unaryop=="!"){
+        cout << "  " << result << " = eq " << operand << ", 0" << endl;
+        return result;
+      }
+      assert(false);
+      return "";
     }
   }
 
