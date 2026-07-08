@@ -21,7 +21,6 @@ void Visit(const koopa_raw_value_t &value,const koopa_raw_binary_t &binary);
 void Visit(const koopa_raw_value_t &value,const koopa_raw_global_alloc_t &global_alloc);
 
 void Visit(const koopa_raw_return_t &ret);
-void Visit(const koopa_raw_branch_t &branch);
 void Visit(const koopa_raw_jump_t &jump);
 void Visit(const koopa_raw_value_t &value,const koopa_raw_call_t &call);
 void Visit(const koopa_raw_value_t &value,
@@ -43,6 +42,7 @@ int cur_offset = 0;
 string current_func_name;
 // 当前函数是否出现 call
 bool need_save_ra = false;
+static int branch_id = 0;
 
 // 当前函数为保存 ra 留出的槽位；没有 call 时为 -1
 int ra_offset = -1;
@@ -239,6 +239,7 @@ void Visit(const koopa_raw_slice_t &slice) {
 
 //访问函数
 void Visit(const koopa_raw_function_t &func) {
+  branch_id = 0;
   // decl 的 bbs 为空，只声明、不生成汇编
   if (func->bbs.len == 0) {
     return;
@@ -402,9 +403,25 @@ void Visit(const koopa_raw_value_t &value) {
       break;
     }   
 
-    case KOOPA_RVT_BRANCH: 
-      Visit(kind.data.branch);
+    case KOOPA_RVT_BRANCH: {
+      auto branch = value->kind.data.branch;
+
+      string false_near_label =
+          current_func_name + "_branch_false_near_" + to_string(branch_id++);
+
+      LoadValue(branch.cond, "t0");
+
+      // 条件跳转只跳到下一小段附近标签，避免超过 RISC-V branch ±4KB 范围
+      cout << "  beqz t0, " << false_near_label << "\n";
+
+      // 真分支用 j，范围比条件分支大得多
+      cout << "  j " << GetLabelName(branch.true_bb->name) << "\n";
+
+      // 条件为假时，先落到附近标签，再用 j 跳到真正 false_bb
+      cout << false_near_label << ":\n";
+      cout << "  j " << GetLabelName(branch.false_bb->name) << "\n";
       break;
+    }
 
     case KOOPA_RVT_JUMP:
       Visit(kind.data.jump);
@@ -447,17 +464,6 @@ void Visit(const koopa_raw_return_t &ret) {
   }
 
   cout << "  ret" << endl;
-}
-
-//访问br指令
-void Visit(const koopa_raw_branch_t &branch) {
-  LoadValue(branch.cond, "t0");
-
-  string true_label = GetLabelName(branch.true_bb->name);
-  string false_label = GetLabelName(branch.false_bb->name);
-
-  cout << "  bnez t0, " << true_label << endl;
-  cout << "  j " << false_label << endl;
 }
 
 //访问jump指令
