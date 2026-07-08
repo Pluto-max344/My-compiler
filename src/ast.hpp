@@ -12,7 +12,9 @@ using namespace std;
 enum class SymbolKind {
   Const,
   Variable,
-  Function
+  Function,
+  Array,
+  ArrayParam
 };
 
 struct Symbol {
@@ -27,6 +29,9 @@ struct Symbol {
   // 函数时使用
   string return_type;      // "int" 或 "void"
   vector<string> param_types;
+
+  //数组时使用
+  vector<int> dims;
 };
 
 extern int temp_id;
@@ -38,17 +43,114 @@ extern int label_id;
 extern vector<string> while_entry_stack;
 extern vector<string> while_end_stack;
 extern bool in_global_scope;
-
-inline string LabelName(const string &prefix) {
-  return "%" + prefix + "_" + to_string(label_id++);
-}
+extern bool in_func_arg;
 
 inline string KoopaName(const string &ident) {
   return "@" + ident + "_" + to_string(koopa_id++);
 }
 
+inline string LabelName(const string &prefix) {
+  return "%bb_" + prefix + "_" + to_string(label_id++);
+}
+
 inline string VarName(const string &ident) {
-  return "%" + ident + "_" + to_string(var_id++);
+  return "%v_" + ident + "_" + to_string(var_id++);
+}
+
+inline int TotalSize(const vector<int> &dims) {
+  int res = 1;
+  for (int x : dims) {
+    res *= x;
+  }
+  return res;
+}
+
+inline int BlockSize(const vector<int> &dims, int depth) {
+  int res = 1;
+  for (int i = depth; i < (int)dims.size(); i++) {
+    res *= dims[i];
+  }
+  return res;
+}
+
+inline string ArrayType(const vector<int> &dims) {
+  string ty = "i32";
+
+  for (int i = (int)dims.size() - 1; i >= 0; i--) {
+    ty = "[" + ty + ", " + to_string(dims[i]) + "]";
+  }
+
+  return ty;
+}
+
+inline string ArrayParamBaseType(const vector<int> &dims) {
+  if (dims.empty()) {
+    return "i32";
+  }
+  return ArrayType(dims);
+}
+
+inline string ArrayParamType(const vector<int> &dims) {
+  return "*" + ArrayParamBaseType(dims);
+}
+
+inline string BuildAggregate(const vector<int> &vals,
+                             const vector<int> &dims,
+                             int depth,
+                             int &pos) {
+  string s = "{";
+
+  if (depth == (int)dims.size() - 1) {
+    for (int i = 0; i < dims[depth]; i++) {
+      if (i != 0) s += ", ";
+      s += to_string(vals[pos++]);
+    }
+  }
+  else {
+    for (int i = 0; i < dims[depth]; i++) {
+      if (i != 0) s += ", ";
+      s += BuildAggregate(vals, dims, depth + 1, pos);
+    }
+  }
+
+  s += "}";
+  return s;
+}
+
+inline string Aggregate(const vector<int> &vals,
+                        const vector<int> &dims) {
+  int pos = 0;
+  return BuildAggregate(vals, dims, 0, pos);
+}
+
+inline vector<int> LinearToIndices(int linear,
+                                   const vector<int> &dims) {
+  vector<int> indices(dims.size());
+
+  for (int i = (int)dims.size() - 1; i >= 0; i--) {
+    indices[i] = linear % dims[i];
+    linear /= dims[i];
+  }
+
+  return indices;
+}
+
+inline string ElemAddrByLinearIndex(const string &base,
+                                    const vector<int> &dims,
+                                    int linear) {
+  vector<int> indices = LinearToIndices(linear, dims);
+
+  string addr = base;
+
+  for (int idx : indices) {
+    string ptr = "%" + to_string(temp_id++);
+    cout << "  " << ptr
+         << " = getelemptr " << addr
+         << ", " << idx << endl;
+    addr = ptr;
+  }
+
+  return addr;
 }
 
 inline void EnterScope() {
@@ -89,6 +191,7 @@ inline void InsertLibraryFunctions() {
       0,
       "@getint",
       "int",
+      {},
       {}
   });
 
@@ -97,6 +200,7 @@ inline void InsertLibraryFunctions() {
       0,
       "@getch",
       "int",
+      {},
       {}
   });
 
@@ -105,7 +209,8 @@ inline void InsertLibraryFunctions() {
       0,
       "@getarray",
       "int",
-      {"int[]"}
+      {"int[]"},
+      {}
   });
 
   InsertSymbol("putint", {
@@ -113,7 +218,8 @@ inline void InsertLibraryFunctions() {
       0,
       "@putint",
       "void",
-      {"int"}
+      {"int"},
+      {}
   });
 
   InsertSymbol("putch", {
@@ -121,7 +227,8 @@ inline void InsertLibraryFunctions() {
       0,
       "@putch",
       "void",
-      {"int"}
+      {"int"},
+      {}
   });
 
   InsertSymbol("putarray", {
@@ -129,7 +236,8 @@ inline void InsertLibraryFunctions() {
       0,
       "@putarray",
       "void",
-      {"int", "int[]"}
+      {"int", "int[]"},
+      {}
   });
 
   InsertSymbol("starttime", {
@@ -137,6 +245,7 @@ inline void InsertLibraryFunctions() {
       0,
       "@starttime",
       "void",
+      {},
       {}
   });
 
@@ -145,6 +254,7 @@ inline void InsertLibraryFunctions() {
       0,
       "@stoptime",
       "void",
+      {},
       {}
   });
 }
@@ -177,45 +287,73 @@ class BaseAST {
     assert(false);
     return "";
   }
+
+  virtual vector<int> CalcList(int len) const {
+    assert(false);
+    return {};
+  }
+
+  virtual vector<string> TokoopaList(int len) const {
+    assert(false);
+    return {};
+  }
+
+  virtual bool IsInitList() const {
+  return false;
+  }
+
+  virtual void FlattenConstInit(const vector<int> &dims,
+                                int depth,
+                                vector<int> &vals) const {
+    assert(false);
+  }
+
+  virtual void FlattenInit(const vector<int> &dims,
+                          int depth,
+                          vector<string> &vals) const {
+    assert(false);
+  }
 };
 
 inline void VisitWhile(const BaseAST *cond_ast,
-                      const BaseAST *body_ast) {
+                       const BaseAST *body_ast) {
   string entry_label = LabelName("while_entry");
   string body_label = LabelName("while_body");
   string end_label = LabelName("end");
 
-  // 当前基本块先跳到条件判断块
-  cout << "  jump " << entry_label << endl;
+  if (!block_terminated) {
+    cout << "  jump " << entry_label << endl;
+    block_terminated = true;
+  }
 
-  // 条件判断块
   cout << endl << entry_label << ":" << endl;
+  block_terminated = false;
+
   string cond = cond_ast->Tokoopa();
 
-  cout << "  br " << cond << ", "
-       << body_label << ", " << end_label << endl;
+  if (!block_terminated) {
+    cout << "  br " << cond << ", "
+         << body_label << ", " << end_label << endl;
+    block_terminated = true;
+  }
 
   while_entry_stack.push_back(entry_label);
   while_end_stack.push_back(end_label);
 
-  // 循环体
   cout << endl << body_label << ":" << endl;
-
   block_terminated = false;
+
   body_ast->Tokoopa();
 
   while_entry_stack.pop_back();
   while_end_stack.pop_back();
 
-  // 循环体没有 return，回到条件判断
   if (!block_terminated) {
     cout << "  jump " << entry_label << endl;
+    block_terminated = true;
   }
 
-  // 条件为假时来到这里
   cout << endl << end_label << ":" << endl;
-
-  // while 条件可能一开始就是假，因此 while 本身不保证终结函数
   block_terminated = false;
 }
 
@@ -224,10 +362,38 @@ class FuncFParamAST : public BaseAST {
   string btype;
   string ident;
 
-  string Tokoopa() const override{
-    string addr = "@" + ident;
-    cout<< addr << ": i32";
-    return ident;
+  // 普通形参 int x 时为空
+  // 数组形参 int a[][3] 时，存 {3}
+  unique_ptr<vector<unique_ptr<BaseAST>>> array_dims;
+
+  bool IsArrayParam() const {
+    return array_dims != nullptr;
+  }
+
+  vector<int> GetDims() const {
+    vector<int> dims;
+
+    if (array_dims) {
+      for (const auto &e : *array_dims) {
+        dims.push_back(e->Calc());
+      }
+    }
+
+    return dims;
+  }
+
+  string ParamType() const {
+    if (!IsArrayParam()) {
+      return "i32";
+    }
+
+    vector<int> dims = GetDims();
+    return ArrayParamType(dims);
+  }
+
+  string Tokoopa() const override {
+    assert(false);
+    return "";
   }
 };
 
@@ -251,44 +417,72 @@ class FuncDefAST : public BaseAST {
 
     EnterScope();
 
-    vector<string> param_names;
-    vector<string> param_ir_names;
+    struct ParamInfo {
+      string name;
+      string ir_name;
+      string type;
+      bool is_array;
+      vector<int> dims;
+    };
 
-    std::cout << "fun @" << ident << "(";
-    if(f_params){
+    vector<ParamInfo> params;
+
+    cout << "fun @" << ident << "(";
+
+    if (f_params) {
       for (size_t i = 0; i < f_params->size(); i++) {
         if (i != 0) {
           cout << ", ";
         }
-        auto param =
-        static_cast<FuncFParamAST *>((*f_params)[i].get());
 
-        // 源码中的参数名，例如 a
-        param_names.push_back(param->ident);
+        auto param = static_cast<FuncFParamAST *>((*f_params)[i].get());
 
-        // Koopa 中的函数形参必须是局部名字，例如 %a_0
-        string ir_name = VarName(param->ident);
-        param_ir_names.push_back(ir_name);
+        ParamInfo info;
+        info.name = param->ident;
+        info.ir_name = VarName(param->ident);
+        info.is_array = param->IsArrayParam();
+        info.dims = param->GetDims();
+        info.type = param->ParamType();
 
-        cout << ir_name << ": i32";
+        params.push_back(info);
+
+        cout << info.ir_name << ": " << info.type;
       }
     }
-    cout<< ")";
+
+    cout << ")";
     string type_name = func_type->Tokoopa();
     std::cout << " {" << endl;
     cout << "%entry:" << endl;
     
     // 给每个形参分配局部变量空间
-    for (size_t i = 0; i < param_names.size(); i++) {
-      string addr = VarName(param_names[i]);
+    for (const auto &param : params) {
+      string addr = VarName(param.name);
 
-      cout << "  " << addr << " = alloc i32" << endl;
-      cout << "  store " << param_ir_names[i]
+      cout << "  " << addr << " = alloc " << param.type << endl;
+      cout << "  store " << param.ir_name
           << ", " << addr << endl;
 
-      InsertSymbol(param_names[i], Symbol{
-          SymbolKind::Variable, 0, addr, "", {}
-      });
+      if (param.is_array) {
+        InsertSymbol(param.name, Symbol{
+          SymbolKind::ArrayParam,
+          0,
+          addr,
+          "",
+          {},
+          param.dims
+        });
+      }
+      else {
+        InsertSymbol(param.name, Symbol{
+          SymbolKind::Variable,
+          0,
+          addr,
+          "",
+          {},
+          {}
+        });
+      }
     }
 
     block->Tokoopa();
@@ -454,39 +648,157 @@ class ConstDefAST : public BaseAST {
  public:
   string ident;
   unique_ptr<BaseAST> const_init_val;
+  unique_ptr<vector<unique_ptr<BaseAST>>> array_dims;
+
+  vector<int> GetDims() const {
+    vector<int> dims;
+
+    if (array_dims) {
+      for (const auto &e : *array_dims) {
+        dims.push_back(e->Calc());
+      }
+    }
+
+    return dims;
+  }
 
   string Tokoopa() const override {
-    int value = const_init_val->Calc();
-    InsertSymbol(ident, Symbol{SymbolKind::Const,value,"","",{}});
-    return "";
+    vector<int> dims = GetDims();
+
+    // const int a = ...
+    if (dims.empty()) {
+      int value = const_init_val->Calc();
+
+      InsertSymbol(ident, Symbol{
+        SymbolKind::Const,
+        value,
+        "",
+        "",
+        {},
+        {}
+      });
+
+      return "";
+    }
+
+    // const int arr[...] = {...}
+    string ty = ArrayType(dims);
+
+    if (in_global_scope) {
+      string koopa_name = "@" + ident;
+
+      vector<int> vals;
+      const_init_val->FlattenConstInit(dims, 0, vals);
+
+      int total = TotalSize(dims);
+      while ((int)vals.size() < total) vals.push_back(0);
+      if ((int)vals.size() > total) vals.resize(total);
+
+      cout << "global " << koopa_name
+           << " = alloc " << ty << ", "
+           << Aggregate(vals, dims) << endl;
+
+      InsertSymbol(ident, Symbol{
+        SymbolKind::Array,
+        0,
+        koopa_name,
+        "",
+        {},
+        dims
+      });
+
+      return "";
+    }
+    else {
+      string addr = VarName(ident);
+      cout << "  " << addr << " = alloc " << ty << endl;
+
+      InsertSymbol(ident, Symbol{
+        SymbolKind::Array,
+        0,
+        addr,
+        "",
+        {},
+        dims
+      });
+
+      vector<int> vals;
+      const_init_val->FlattenConstInit(dims, 0, vals);
+
+      int total = TotalSize(dims);
+      while ((int)vals.size() < total) vals.push_back(0);
+      if ((int)vals.size() > total) vals.resize(total);
+
+      for (int i = 0; i < total; i++) {
+        string ptr = ElemAddrByLinearIndex(addr, dims, i);
+        cout << "  store " << vals[i]
+             << ", " << ptr << endl;
+      }
+
+      return "";
+    }
   }
 };
 
 class ConstInitValAST : public BaseAST {
  public:
   unique_ptr<BaseAST> const_exp;
+  unique_ptr<vector<unique_ptr<BaseAST>>> const_init_vals;
 
   string Tokoopa() const override {
     assert(false);
     return "";
   }
 
+  bool IsInitList() const override {
+    return const_exp == nullptr;
+  }
+
   int Calc() const override {
+    assert(const_exp);
     return const_exp->Calc();
   }
-};
 
-class ConstExpAST : public BaseAST {
- public:
-  unique_ptr<BaseAST> exp;
+  void FlattenConstInit(const vector<int> &dims,
+                        int depth,
+                        vector<int> &vals) const override {
+    // 标量
+    if (const_exp) {
+      vals.push_back(const_exp->Calc());
+      return;
+    }
 
-  string Tokoopa() const override {
-    assert(false);
-    return "";
-  }
+    // 初始化列表
+    int start = vals.size();
+    int target = start + BlockSize(dims, depth);
 
-  int Calc() const override {
-    return exp->Calc();
+    if (const_init_vals) {
+      for (const auto &child : *const_init_vals) {
+        if ((int)vals.size() >= target) break;
+
+        if (!child->IsInitList()) {
+          vals.push_back(child->Calc());
+        }
+        else {
+          int cur = vals.size() - start;
+          int child_depth = -1;
+
+          for (int d = depth + 1; d < (int)dims.size(); d++) {
+            if (cur % BlockSize(dims, d) == 0) {
+              child_depth = d;
+              break;
+            }
+          }
+
+          assert(child_depth != -1);
+          child->FlattenConstInit(dims, child_depth, vals);
+        }
+      }
+    }
+
+    while ((int)vals.size() < target) {
+      vals.push_back(0);
+    }
   }
 };
 
@@ -507,8 +819,91 @@ class VarDefAST : public BaseAST {
  public:
   unique_ptr<BaseAST> init_val;
   string ident;
+  unique_ptr<vector<unique_ptr<BaseAST>>> array_dims;
 
-  string Tokoopa() const override{
+  vector<int> GetDims() const {
+    vector<int> dims;
+
+    if (array_dims) {
+      for (const auto &e : *array_dims) {
+        dims.push_back(e->Calc());
+      }
+    }
+
+    return dims;
+  }
+
+  string Tokoopa() const override {
+    vector<int> dims = GetDims();
+
+    // 数组
+    if (!dims.empty()) {
+      string ty = ArrayType(dims);
+
+      if (in_global_scope) {
+        string koopa_name = "@" + ident;
+
+        if (init_val) {
+          vector<int> vals;
+          init_val->FlattenConstInit(dims, 0, vals);
+
+          int total = TotalSize(dims);
+          while ((int)vals.size() < total) vals.push_back(0);
+          if ((int)vals.size() > total) vals.resize(total);
+
+          cout << "global " << koopa_name
+               << " = alloc " << ty << ", "
+               << Aggregate(vals, dims) << endl;
+        }
+        else {
+          cout << "global " << koopa_name
+               << " = alloc " << ty << ", zeroinit" << endl;
+        }
+
+        InsertSymbol(ident, Symbol{
+          SymbolKind::Array,
+          0,
+          koopa_name,
+          "",
+          {},
+          dims
+        });
+
+        return "";
+      }
+      else {
+        string addr = VarName(ident);
+        cout << "  " << addr << " = alloc " << ty << endl;
+
+        InsertSymbol(ident, Symbol{
+          SymbolKind::Array,
+          0,
+          addr,
+          "",
+          {},
+          dims
+        });
+
+        if (init_val) {
+          vector<string> vals;
+          init_val->FlattenInit(dims, 0, vals);
+
+          int total = TotalSize(dims);
+          while ((int)vals.size() < total) vals.push_back("0");
+          if ((int)vals.size() > total) vals.resize(total);
+
+          for (int i = 0; i < total; i++) {
+            string ptr = ElemAddrByLinearIndex(addr, dims, i);
+            cout << "  store " << vals[i]
+                 << ", " << ptr << endl;
+          }
+        }
+
+        return "";
+      }
+    }
+
+    // 普通变量
     if (in_global_scope) {
       int init_value = 0;
       if (init_val) {
@@ -517,37 +912,149 @@ class VarDefAST : public BaseAST {
 
       string koopa_name = "@" + ident;
 
-      if(init_value == 0){
+      if (init_value == 0) {
         cout << "global " << koopa_name
-          << " = alloc i32, zeroinit" << endl;
+             << " = alloc i32, zeroinit" << endl;
       }
-      else{
+      else {
         cout << "global " << koopa_name
-          << " = alloc i32, " << init_value << endl;
+             << " = alloc i32, " << init_value << endl;
       }
-      
-      InsertSymbol(ident, Symbol{SymbolKind::Variable,0,koopa_name,"",{}});
+
+      InsertSymbol(ident, Symbol{
+        SymbolKind::Variable,
+        0,
+        koopa_name,
+        "",
+        {},
+        {}
+      });
+
       return "";
     }
-    string addr = VarName(ident);
-    cout<< "  " << addr << " = alloc i32" << endl;
+    else {
+      string addr = VarName(ident);
+      cout << "  " << addr << " = alloc i32" << endl;
 
-    InsertSymbol(ident,Symbol{SymbolKind::Variable,0,addr,"",{}});
+      InsertSymbol(ident, Symbol{
+        SymbolKind::Variable,
+        0,
+        addr,
+        "",
+        {},
+        {}
+      });
 
-    if(init_val){
-      string value = init_val->Tokoopa();
-      cout<< "  store " << value << ", " << addr << endl;
+      if (init_val) {
+        string value = init_val->Tokoopa();
+        cout << "  store " << value
+             << ", " << addr << endl;
+      }
+
+      return "";
     }
-    return "";
   }
 };
 
 class InitValAST : public BaseAST {
  public:
   unique_ptr<BaseAST> exp;
+  unique_ptr<vector<unique_ptr<BaseAST>>> init_vals;
 
   string Tokoopa() const override {
+    assert(exp);
     return exp->Tokoopa();
+  }
+
+  bool IsInitList() const override {
+    return exp == nullptr;
+  }
+
+  int Calc() const override {
+    assert(exp);
+    return exp->Calc();
+  }
+
+  void FlattenConstInit(const vector<int> &dims,
+                        int depth,
+                        vector<int> &vals) const override {
+    // 给全局变量初始化用，必须能编译期求值
+    if (exp) {
+      vals.push_back(exp->Calc());
+      return;
+    }
+
+    int start = vals.size();
+    int target = start + BlockSize(dims, depth);
+
+    if (init_vals) {
+      for (const auto &child : *init_vals) {
+        if ((int)vals.size() >= target) break;
+
+        if (!child->IsInitList()) {
+          vals.push_back(child->Calc());
+        }
+        else {
+          int cur = vals.size() - start;
+          int child_depth = -1;
+
+          for (int d = depth + 1; d < (int)dims.size(); d++) {
+            if (cur % BlockSize(dims, d) == 0) {
+              child_depth = d;
+              break;
+            }
+          }
+
+          assert(child_depth != -1);
+          child->FlattenConstInit(dims, child_depth, vals);
+        }
+      }
+    }
+
+    while ((int)vals.size() < target) {
+      vals.push_back(0);
+    }
+  }
+
+  void FlattenInit(const vector<int> &dims,
+                   int depth,
+                   vector<string> &vals) const override {
+    // 局部数组初始化用，可以生成运行时表达式
+    if (exp) {
+      vals.push_back(exp->Tokoopa());
+      return;
+    }
+
+    int start = vals.size();
+    int target = start + BlockSize(dims, depth);
+
+    if (init_vals) {
+      for (const auto &child : *init_vals) {
+        if ((int)vals.size() >= target) break;
+
+        if (!child->IsInitList()) {
+          vals.push_back(child->Tokoopa());
+        }
+        else {
+          int cur = vals.size() - start;
+          int child_depth = -1;
+
+          for (int d = depth + 1; d < (int)dims.size(); d++) {
+            if (cur % BlockSize(dims, d) == 0) {
+              child_depth = d;
+              break;
+            }
+          }
+
+          assert(child_depth != -1);
+          child->FlattenInit(dims, child_depth, vals);
+        }
+      }
+    }
+
+    while ((int)vals.size() < target) {
+      vals.push_back("0");
+    }
   }
 };
 
@@ -843,10 +1350,15 @@ class UnaryExpAST : public BaseAST {
         vector<string> param_values;
 
         // 第一轮：先计算所有实参
+        bool old_in_func_arg = in_func_arg;
+        in_func_arg = true;
+
         for (size_t i = 0; i < r_params->size(); i++) {
           string value = (*r_params)[i]->Tokoopa();
           param_values.push_back(value);
         }
+
+        in_func_arg = old_in_func_arg;
         cout << "  " << result
             << " = call @" << ident << "(";
 
@@ -863,10 +1375,15 @@ class UnaryExpAST : public BaseAST {
         vector<string> param_values;
 
         // 第一轮：先计算所有实参
+        bool old_in_func_arg = in_func_arg;
+        in_func_arg = true;
+
         for (size_t i = 0; i < r_params->size(); i++) {
           string value = (*r_params)[i]->Tokoopa();
           param_values.push_back(value);
         }
+
+        in_func_arg = old_in_func_arg;
         cout << "  call @" << ident << "(";
 
         for (size_t i = 0; i < r_params->size(); i++) {
@@ -1133,12 +1650,16 @@ class LAndExpAST : public BaseAST {
 
     cout << "  br " << lhs << ", "
         << rhs_label << ", " << false_label << endl;
+    block_terminated = true;
 
     cout << endl << false_label << ":" << endl;
+    block_terminated = false;
     cout << "  store 0, " << result_addr << endl;
     cout << "  jump " << end_label << endl;
+    block_terminated = true;
 
     cout << endl << rhs_label << ":" << endl;
+    block_terminated = false;
     string rhs = eqexp->Tokoopa();
 
     string rhs_bool = "%" + to_string(temp_id++);
@@ -1147,8 +1668,10 @@ class LAndExpAST : public BaseAST {
     cout << "  store " << rhs_bool
         << ", " << result_addr << endl;
     cout << "  jump " << end_label << endl;
+    block_terminated = true;
 
     cout << endl << end_label << ":" << endl;
+    block_terminated = false;
 
     string result = "%" + to_string(temp_id++);
     cout << "  " << result
@@ -1194,12 +1717,16 @@ class LOrExpAST : public BaseAST {
 
     cout << "  br " << lhs << ", "
         << true_label << ", " << rhs_label << endl;
+    block_terminated = true;
 
     cout << endl << true_label << ":" << endl;
+    block_terminated = false;
     cout << "  store 1, " << result_addr << endl;
     cout << "  jump " << end_label << endl;
+    block_terminated = true;
 
     cout << endl << rhs_label << ":" << endl;
+    block_terminated = false;
     string rhs = landexp->Tokoopa();
 
     string rhs_bool = "%" + to_string(temp_id++);
@@ -1208,8 +1735,10 @@ class LOrExpAST : public BaseAST {
     cout << "  store " << rhs_bool
         << ", " << result_addr << endl;
     cout << "  jump " << end_label << endl;
+    block_terminated = true;
 
     cout << endl << end_label << ":" << endl;
+    block_terminated = false;
 
     string result = "%" + to_string(temp_id++);
     cout << "  " << result
@@ -1235,29 +1764,186 @@ class LOrExpAST : public BaseAST {
 class LValAST : public BaseAST {
  public:
   string ident;
-  
+  unique_ptr<vector<unique_ptr<BaseAST>>> exps;
+
+  int IndexCount() const {
+    if (!exps) return 0;
+    return exps->size();
+  }
+
+  bool IsPartialArray(const Symbol &sym) const {
+    int cnt = IndexCount();
+
+    if (sym.kind == SymbolKind::Array) {
+      return cnt < (int)sym.dims.size();
+    }
+
+    if (sym.kind == SymbolKind::ArrayParam) {
+      // 数组参数 int a[][3] 的 dims 是 {3}
+      // 完整元素访问需要 1 + dims.size() 个下标
+      return cnt < (int)sym.dims.size() + 1;
+    }
+
+    return false;
+  }
+
+  string Addr() const override {
+    const Symbol &sym = FindSymbol(ident);
+
+    if (sym.kind == SymbolKind::Variable) {
+      assert(!exps || exps->empty());
+      return sym.koopa_name;
+    }
+
+    if (sym.kind == SymbolKind::Array) {
+      string addr = sym.koopa_name;
+
+      if (exps) {
+        for (const auto &e : *exps) {
+          string index = e->Tokoopa();
+          string ptr = "%" + to_string(temp_id++);
+
+          cout << "  " << ptr
+               << " = getelemptr " << addr
+               << ", " << index << endl;
+
+          addr = ptr;
+        }
+      }
+
+      return addr;
+    }
+
+    if (sym.kind == SymbolKind::ArrayParam) {
+      // 先 load 出形参里保存的指针
+      string addr = "%" + to_string(temp_id++);
+      cout << "  " << addr
+           << " = load " << sym.koopa_name << endl;
+
+      if (exps && !exps->empty()) {
+        for (size_t i = 0; i < exps->size(); i++) {
+          string index = (*exps)[i]->Tokoopa();
+          string ptr = "%" + to_string(temp_id++);
+
+          if (i == 0) {
+            // 数组参数第一层是指针运算，用 getptr
+            cout << "  " << ptr
+                 << " = getptr " << addr
+                 << ", " << index << endl;
+          }
+          else {
+            // 后续层才是数组内部寻址，用 getelemptr
+            cout << "  " << ptr
+                 << " = getelemptr " << addr
+                 << ", " << index << endl;
+          }
+
+          addr = ptr;
+        }
+      }
+
+      return addr;
+    }
+
+    assert(false);
+    return "";
+  }
+
+  string DecayAddrForParam() const {
+    const Symbol &sym = FindSymbol(ident);
+
+    if (sym.kind == SymbolKind::Array) {
+      string addr = sym.koopa_name;
+
+      if (exps) {
+        for (const auto &e : *exps) {
+          string index = e->Tokoopa();
+          string ptr = "%" + to_string(temp_id++);
+
+          cout << "  " << ptr
+               << " = getelemptr " << addr
+               << ", " << index << endl;
+
+          addr = ptr;
+        }
+      }
+
+      // 数组作为参数传递时，传首元素地址
+      string ptr = "%" + to_string(temp_id++);
+      cout << "  " << ptr
+           << " = getelemptr " << addr
+           << ", 0" << endl;
+
+      return ptr;
+    }
+
+    if (sym.kind == SymbolKind::ArrayParam) {
+      // 数组参数本身已经是指针，先 load 出来
+      string addr = "%" + to_string(temp_id++);
+      cout << "  " << addr
+           << " = load " << sym.koopa_name << endl;
+
+      if (exps && !exps->empty()) {
+        for (size_t i = 0; i < exps->size(); i++) {
+          string index = (*exps)[i]->Tokoopa();
+          string ptr = "%" + to_string(temp_id++);
+
+          if (i == 0) {
+            cout << "  " << ptr
+                 << " = getptr " << addr
+                 << ", " << index << endl;
+          }
+          else {
+            cout << "  " << ptr
+                 << " = getelemptr " << addr
+                 << ", " << index << endl;
+          }
+
+          addr = ptr;
+        }
+
+        // 如果是部分解引用后继续作为参数传递，需要再退化成首元素地址
+        string ptr = "%" + to_string(temp_id++);
+        cout << "  " << ptr
+             << " = getelemptr " << addr
+             << ", 0" << endl;
+
+        return ptr;
+      }
+
+      return addr;
+    }
+
+    assert(false);
+    return "";
+  }
+
   string Tokoopa() const override {
     const Symbol &sym = FindSymbol(ident);
 
     if (sym.kind == SymbolKind::Const) {
+      assert(!exps || exps->empty());
       return to_string(sym.const_value);
     }
 
+    // 函数实参位置，如果是部分数组，不能 load，要传地址
+    if (in_func_arg && IsPartialArray(sym)) {
+      return DecayAddrForParam();
+    }
+
+    string addr = Addr();
+
     string result = "%" + to_string(temp_id++);
     cout << "  " << result
-        << " = load " << sym.koopa_name << endl;
+         << " = load " << addr << endl;
+
     return result;
   }
 
   int Calc() const override {
     const Symbol &sym = FindSymbol(ident);
     assert(sym.kind == SymbolKind::Const);
+    assert(!exps || exps->empty());
     return sym.const_value;
-  }
-
-  string Addr() const override {
-    const Symbol &sym = FindSymbol(ident);
-    assert(sym.kind == SymbolKind::Variable);
-    return sym.koopa_name;
   }
 };

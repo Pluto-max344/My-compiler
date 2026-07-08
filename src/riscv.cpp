@@ -24,6 +24,16 @@ void Visit(const koopa_raw_return_t &ret);
 void Visit(const koopa_raw_branch_t &branch);
 void Visit(const koopa_raw_jump_t &jump);
 void Visit(const koopa_raw_value_t &value,const koopa_raw_call_t &call);
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_get_ptr_t &get_ptr);
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_get_elem_ptr_t &get_elem_ptr);           
+
+int TypeSize(const koopa_raw_type_t &ty);
+int GetElemSize(const koopa_raw_value_t &src);
+void LoadAddrFromStack(const string &reg, int offset);
+void LoadPointer(const koopa_raw_value_t &value, const string &reg);
+void EmitGlobalInit(const koopa_raw_value_t &init);
 
 // Koopa value -> 保存该 value 结果的栈地址
 unordered_map<koopa_raw_value_t, int> value_offset;
@@ -84,12 +94,48 @@ void LoadValue(const koopa_raw_value_t &value, const string &reg) {
  }
 }
 
+int TypeSize(const koopa_raw_type_t &ty) {
+  switch (ty->tag) {
+    case KOOPA_RTT_INT32:
+      return 4;
+
+    case KOOPA_RTT_UNIT:
+      return 0;
+
+    case KOOPA_RTT_POINTER:
+      return 4;
+
+    case KOOPA_RTT_ARRAY: {
+      int len = ty->data.array.len;
+      auto base = ty->data.array.base;
+      return len * TypeSize(base);
+    }
+
+    case KOOPA_RTT_FUNCTION:
+      return 0;
+
+    default:
+      assert(false);
+      return 0;
+  }
+}
+
 //为函数分配栈空间
 void AllocStack(const koopa_raw_value_t &value) {
-  if (value->kind.tag == KOOPA_RVT_ALLOC ||
-      value->ty->tag != KOOPA_RTT_UNIT) {
+  if (value->kind.tag == KOOPA_RVT_ALLOC) {
     value_offset[value] = cur_offset;
-    cur_offset += 4;
+
+    // alloc T 的返回类型是 *T，所以真正占栈空间的是 T
+    int size = TypeSize(value->ty->data.pointer.base);
+    cur_offset += size;
+  }
+  else if (value->ty->tag != KOOPA_RTT_UNIT) {
+    value_offset[value] = cur_offset;
+
+    // getelemptr/call/binary/load 的结果本身占一个 value 槽
+    // getelemptr 的结果是指针，所以这里 TypeSize(value->ty) = 4
+    int size = TypeSize(value->ty);
+    cur_offset += size;
   }
 }
 
@@ -110,6 +156,30 @@ void LoadFromStack(const string&reg, int offset) {
     cout << "  li t6, " << offset << endl;
     cout << "  add t6, sp, t6" << endl;
     cout << "  lw " << reg << ", 0(t6)" << endl;
+  }
+}
+
+void LoadAddrFromStack(const string &reg, int offset) {
+  if (offset >= -2048 && offset <= 2047) {
+    cout << "  addi " << reg << ", sp, " << offset << endl;
+  } else {
+    cout << "  li t6, " << offset << endl;
+    cout << "  add " << reg << ", sp, t6" << endl;
+  }
+}
+
+void LoadPointer(const koopa_raw_value_t &value, const string &reg) {
+  if (value->kind.tag == KOOPA_RVT_GLOBAL_ALLOC) {
+    string name = value->name + 1;
+    cout << "  la " << reg << ", " << name << endl;
+  }
+  else if (value->kind.tag == KOOPA_RVT_ALLOC) {
+    // alloc 出来的局部对象，value 本身代表这个对象的地址
+    LoadAddrFromStack(reg, value_offset.at(value));
+  }
+  else {
+    // getelemptr 的结果、指针形参等：它们是一个“指针值”，存在栈槽/参数里
+    LoadValue(value, reg);
   }
 }
 
@@ -289,11 +359,18 @@ void Visit(const koopa_raw_value_t &value) {
 
       if (src->kind.tag == KOOPA_RVT_GLOBAL_ALLOC) {
         string name = src->name + 1;
-
         cout << "  la t0, " << name << endl;
         cout << "  lw t0, 0(t0)" << endl;
-      } else {
+      }
+      else if (src->kind.tag == KOOPA_RVT_ALLOC) {
+        // 普通局部变量：直接从它的栈槽读
+        LoadFromStack("t0", value_offset.at(src));
+      }
+      else {
+        // src 是 getelemptr 结果/指针参数：
+        // 先取出指针值，再从指针指向的位置 load
         LoadValue(src, "t0");
+        cout << "  lw t0, 0(t0)" << endl;
       }
 
       StoreToStack("t0", value_offset.at(value));
@@ -308,15 +385,22 @@ void Visit(const koopa_raw_value_t &value) {
 
       if (dest->kind.tag == KOOPA_RVT_GLOBAL_ALLOC) {
         string name = dest->name + 1;
-
         cout << "  la t1, " << name << endl;
         cout << "  sw t0, 0(t1)" << endl;
-      } else {
+      }
+      else if (dest->kind.tag == KOOPA_RVT_ALLOC) {
+        // 普通局部变量：直接写它的栈槽
         StoreToStack("t0", value_offset.at(dest));
+      }
+      else {
+        // dest 是 getelemptr 结果/指针参数：
+        // 先取出目标地址，再 sw 到 0(地址)
+        LoadValue(dest, "t1");
+        cout << "  sw t0, 0(t1)" << endl;
       }
 
       break;
-    }
+    }   
 
     case KOOPA_RVT_BRANCH: 
       Visit(kind.data.branch);
@@ -332,6 +416,14 @@ void Visit(const koopa_raw_value_t &value) {
 
     case KOOPA_RVT_GLOBAL_ALLOC:
       Visit(value, kind.data.global_alloc);
+      break;
+
+    case KOOPA_RVT_GET_ELEM_PTR:
+      Visit(value, kind.data.get_elem_ptr);
+      break;
+
+    case KOOPA_RVT_GET_PTR:
+      Visit(value, kind.data.get_ptr);
       break;
 
     default:
@@ -410,20 +502,91 @@ void Visit(const koopa_raw_value_t &value,
 
   auto init = global_alloc.init;
 
-  // global @var = alloc i32, zeroinit
-  if (init->kind.tag == KOOPA_RVT_ZERO_INIT) {
-    cout << "  .zero 4" << endl;
-  }
+  EmitGlobalInit(init);
+}
 
-  // global @var = alloc i32, 233
-  else if (init->kind.tag == KOOPA_RVT_INTEGER) {
-    cout << "  .word "
-         << init->kind.data.integer.value << endl;
-  }
+void EmitGlobalInit(const koopa_raw_value_t &init) {
+  switch (init->kind.tag) {
+    case KOOPA_RVT_ZERO_INIT: {
+      cout << "  .zero " << TypeSize(init->ty) << endl;
+      break;
+    }
 
-  else {
-    assert(false);
+    case KOOPA_RVT_INTEGER: {
+      cout << "  .word "
+           << init->kind.data.integer.value << endl;
+      break;
+    }
+
+    case KOOPA_RVT_AGGREGATE: {
+      auto elems = init->kind.data.aggregate.elems;
+
+      for (size_t i = 0; i < elems.len; i++) {
+        auto elem = reinterpret_cast<koopa_raw_value_t>(elems.buffer[i]);
+        EmitGlobalInit(elem);
+      }
+
+      break;
+    }
+
+    default:
+      assert(false);
   }
+}
+
+int GetElemSize(const koopa_raw_value_t &src) {
+  assert(src->ty->tag == KOOPA_RTT_POINTER);
+
+  auto base = src->ty->data.pointer.base;
+  assert(base->tag == KOOPA_RTT_ARRAY);
+
+  return TypeSize(base->data.array.base);
+}
+
+//访问getelemptr指令
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_get_elem_ptr_t &get_elem_ptr) {
+  auto src = get_elem_ptr.src;
+  auto index = get_elem_ptr.index;
+
+  // t0 = 数组基地址
+  LoadPointer(src, "t0");
+
+  // t1 = 下标值
+  LoadValue(index, "t1");
+
+  // t1 = index * sizeof(element)
+  int elem_size = GetElemSize(src);
+  cout << "  li t2, " << elem_size << endl;
+  cout << "  mul t1, t1, t2" << endl;
+
+  // t0 = 基地址 + 偏移
+  cout << "  add t0, t0, t1" << endl;
+
+  // 保存 getelemptr 的结果，也就是一个指针值
+  StoreToStack("t0", value_offset.at(value));
+}
+
+int GetPtrElemSize(const koopa_raw_value_t &src) {
+  assert(src->ty->tag == KOOPA_RTT_POINTER);
+  return TypeSize(src->ty->data.pointer.base);
+}
+
+void Visit(const koopa_raw_value_t &value,
+           const koopa_raw_get_ptr_t &get_ptr) {
+  auto src = get_ptr.src;
+  auto index = get_ptr.index;
+
+  LoadPointer(src, "t0");
+  LoadValue(index, "t1");
+
+  int elem_size = GetPtrElemSize(src);
+
+  cout << "  li t2, " << elem_size << endl;
+  cout << "  mul t1, t1, t2" << endl;
+  cout << "  add t0, t0, t1" << endl;
+
+  StoreToStack("t0", value_offset.at(value));
 }
 
 //访问表达式指令

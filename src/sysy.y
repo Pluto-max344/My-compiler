@@ -41,6 +41,10 @@ using namespace std;
   std::vector<BaseAST *> *var_defs;
   std::vector<BaseAST *> *func_f_params;
   std::vector<BaseAST *> *func_r_params;
+  std::vector<BaseAST *> *const_init_vals;
+  std::vector<BaseAST *> *init_vals;
+  std::vector<BaseAST *> *array_dims;
+  std::vector<BaseAST *> *exps;  
 }
 
 // lexer 返回的所有 token 种类的声明
@@ -64,6 +68,11 @@ using namespace std;
 %type <var_defs> VarDefList
 %type <func_f_params> FuncFParams
 %type <func_r_params> FuncRParams
+%type <const_init_vals> ConstInitValList
+%type <init_vals> InitValList
+%type <array_dims> ArrayDims
+%type <array_dims> FuncFParamArrayDims
+%type <exps> ExpList
 
 %type <str_val> UnaryOp BType
 %type <int_val> Number
@@ -212,8 +221,36 @@ FuncFParam
     auto ast = new FuncFParamAST();
     ast->btype = *unique_ptr<string>($1);
     ast->ident = *unique_ptr<string>($2);
+    ast->array_dims = nullptr;
     $$ = ast;
   }
+  | BType IDENT FuncFParamArrayDims {
+    auto ast = new FuncFParamAST();
+    ast->btype = *unique_ptr<string>($1);
+    ast->ident = *unique_ptr<string>($2);
+
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+
+    for (auto dim : *$3) {
+      ast->array_dims->emplace_back(dim);
+    }
+    delete $3;
+
+    $$ = ast;
+  }
+  ;
+
+FuncFParamArrayDims
+  : '[' ']' {
+    auto list = new std::vector<BaseAST *>();
+    $$ = list;
+  }
+  | FuncFParamArrayDims '[' ConstExp ']' {
+    $1->push_back($3);
+    $$ = $1;
+  }
+  ;
 
 Block
   : '{' '}' {
@@ -659,13 +696,67 @@ ConstDef
   : IDENT '=' ConstInitVal {
     auto ast = new ConstDefAST();
     ast->ident = *unique_ptr<string>($1);
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
     ast->const_init_val = std::unique_ptr<BaseAST>($3);
+    $$ = ast;
+  }
+  | IDENT ArrayDims '=' ConstInitVal {
+    auto ast = new ConstDefAST();
+    ast->ident = *unique_ptr<string>($1);
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto dim : *$2) {
+      ast->array_dims->emplace_back(dim);
+    }
+    delete $2;
+    ast->const_init_val = std::unique_ptr<BaseAST>($4);
     $$ = ast;
   }
   ;  
 
+ArrayDims
+  : '[' ConstExp ']' {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($2);
+    $$ = list;
+  }
+  | ArrayDims '[' ConstExp ']' {
+    $1->push_back($3);
+    $$ = $1;
+  }
+  ;
+
 ConstInitVal
   : ConstExp {
+    $$ = $1;
+  }
+  | '{' '}' {
+    auto ast = new ConstInitValAST(); 
+    ast->const_init_vals =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    $$ = ast;
+  }
+  | '{' ConstInitValList '}' {
+    auto ast = new ConstInitValAST();
+    ast->const_init_vals =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto const_init_val : *$2) {
+      ast->const_init_vals->emplace_back(const_init_val);
+    }
+    delete $2;
+    $$ = ast;
+  }
+  ;
+
+ConstInitValList
+  : ConstInitVal {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+  }
+  | ConstInitValList ',' ConstInitVal {
+    $1->push_back($3);
     $$ = $1;
   }
   ;
@@ -706,18 +797,73 @@ VarDef
   : IDENT {
     auto ast = new VarDefAST();
     ast->ident = *unique_ptr<string>($1);
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
     $$ = ast;
   }
   | IDENT '=' InitVal {
     auto ast = new VarDefAST();
     ast->ident = *unique_ptr<string>($1);
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
     ast->init_val = unique_ptr<BaseAST>($3);
     $$ = ast;
+  }
+  | IDENT ArrayDims {
+    auto ast = new VarDefAST();
+    ast->ident = *unique_ptr<string>($1);
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto init_val : *$2) {
+      ast->array_dims->emplace_back(init_val);
+    }
+    delete $2;
+    $$ = ast;
+  }
+  | IDENT ArrayDims '=' InitVal {
+    auto ast = new VarDefAST();
+    ast->ident = *unique_ptr<string>($1);
+    ast->array_dims =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto init_val : *$2) {
+      ast->array_dims->emplace_back(init_val);
+    }
+    delete $2;
+    ast->init_val = unique_ptr<BaseAST>($4);
+    $$ = ast;    
   }
   ;
 
 InitVal
   : Exp {
+    $$ = $1;
+  }
+  | '{' '}' {
+    auto ast = new InitValAST();
+    ast->init_vals =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    $$ = ast;
+  }
+  | '{' InitValList '}' {
+    auto ast = new InitValAST();
+    ast->init_vals =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto init_val : *$2) {
+      ast->init_vals->emplace_back(init_val);
+    }
+    delete $2;
+    $$ = ast;
+  }
+  ;
+
+InitValList 
+  : InitVal {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($1);
+    $$ = list;
+  }
+  | InitValList ',' InitVal {
+    $1->push_back($3);
     $$ = $1;
   }
   ;
@@ -733,6 +879,29 @@ LVal
     auto ast = new LValAST();
     ast->ident = *unique_ptr<string>($1);
     $$ = ast;
+  }
+  | IDENT ExpList {
+    auto ast = new LValAST();
+    ast->ident = *unique_ptr<string>($1);
+    ast->exps =
+        std::make_unique<std::vector<std::unique_ptr<BaseAST>>>();
+    for (auto init_val : *$2) {
+      ast->exps->emplace_back(init_val);
+    }
+    delete $2;
+    $$ = ast;
+  }
+  ;
+  
+ExpList 
+  : '[' Exp ']' {
+    auto list = new std::vector<BaseAST *>();
+    list->push_back($2);
+    $$ = list;
+  }
+  | ExpList '[' Exp ']' {
+    $1->push_back($3);
+    $$ = $1;
   }
   ;
 
